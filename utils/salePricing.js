@@ -34,7 +34,38 @@ function promotionMatchesItem(promo, item) {
   return false;
 }
 
-const SPECIFICITY = { items: 3, categories: 2, all: 1 };
+const SPECIFICITY = { items: 3, packages: 3, categories: 2, all: 1 };
+
+function promotionMatchesPackage(promo, packageId) {
+  if (!promo) return false;
+  const applies = promo.applies_to || 'all';
+  if (applies === 'all') return true;
+  if (applies === 'packages') {
+    return (promo.package_ids || []).map(String).includes(String(packageId ?? ''));
+  }
+  return false;
+}
+
+function bestPackagePromotion(packageId, promotions = []) {
+  const matches = (promotions || []).filter((promo) => promotionMatchesPackage(promo, packageId));
+  if (matches.length === 0) return null;
+  return [...matches].sort((a, b) => {
+    const byPercent = Number(b.percent || 0) - Number(a.percent || 0);
+    if (byPercent !== 0) return byPercent;
+    return (SPECIFICITY[b.applies_to] || 0) - (SPECIFICITY[a.applies_to] || 0);
+  })[0];
+}
+
+function applyPackageRates(booking, promotions = []) {
+  const promotion = bestPackagePromotion(booking?.package_id, promotions);
+  const factor = promotion ? 1 - Number(promotion.percent || 0) / 100 : 1;
+  return {
+    basePrice: roundMoney((Number(booking?.base_price) || 0) * factor),
+    extensionPrice: roundMoney((Number(booking?.extension_price) || 0) * factor),
+    pricePerExtraPerson: roundMoney((Number(booking?.price_per_extra_person) || 0) * factor),
+    promotion,
+  };
+}
 
 function bestPromotion(item, promotions = []) {
   const matches = (promotions || []).filter((promo) => promotionMatchesItem(promo, item));
@@ -118,6 +149,17 @@ function allocateCharges(pricedLines, charges) {
 
 function priceBill(resolvedLines, promotions, chargeInput = {}) {
   const priced = (resolvedLines || []).map((line) => {
+    // Session charges are discounted from the package before they reach the bill.
+    if (line.lineType === 'service') {
+      const listPrice = Number(line.item?.selling_price ?? line.item?.price ?? 0);
+      return {
+        ...line,
+        listPrice,
+        chargedUnit: listPrice,
+        promotionId: null,
+        promotionPercent: 0,
+      };
+    }
     const { listPrice, chargedUnit, promotion } = applyPromotionPrice(line.item, promotions);
     return {
       ...line,
@@ -179,4 +221,7 @@ module.exports = {
   bookedUnitPrice,
   saleChargeFields,
   applyPromotionPrice,
+  promotionMatchesPackage,
+  bestPackagePromotion,
+  applyPackageRates,
 };

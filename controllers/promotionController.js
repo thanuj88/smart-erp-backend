@@ -22,7 +22,7 @@ function validatePromotionBody(body) {
 
   const appliesTo = body?.applies_to || 'all';
   if (!APPLIES_TO.has(appliesTo)) {
-    return 'Applies to must be all, categories, or items';
+    return 'Applies to must be all, categories, items, or packages';
   }
   if (appliesTo === 'categories' && !Array.isArray(body.category_ids)) {
     return 'Select at least one category';
@@ -32,6 +32,9 @@ function validatePromotionBody(body) {
   }
   if (appliesTo === 'items' && (!Array.isArray(body.item_ids) || body.item_ids.filter(Boolean).length === 0)) {
     return 'Select at least one item';
+  }
+  if (appliesTo === 'packages' && (!Array.isArray(body.package_ids) || body.package_ids.filter(Boolean).length === 0)) {
+    return 'Select at least one package';
   }
   return null;
 }
@@ -45,6 +48,7 @@ function payloadFromBody(body) {
     applies_to: body.applies_to || 'all',
     category_ids: body.category_ids || [],
     item_ids: body.item_ids || [],
+    package_ids: body.package_ids || [],
     active: body.active !== false,
   };
 }
