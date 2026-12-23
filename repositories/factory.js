@@ -10,6 +10,9 @@ const authDynamo = require('./dynamodb/authDynamoRepository');
 const rbacDynamo = require('./dynamodb/rbacDynamoRepository');
 const platformDynamo = require('./dynamodb/platformDynamoRepository');
 const activityLogDynamo = require('./dynamodb/activityLogDynamoRepository');
+const resourceDynamo = require('./dynamodb/resourceDynamoRepository');
+const packageDynamo = require('./dynamodb/packageDynamoRepository');
+const bookingDynamo = require('./dynamodb/bookingDynamoRepository');
 
 let authRepositoryInstance;
 
@@ -29,4 +32,7 @@ module.exports = {
   getRbacRepository: () => rbacDynamo,
   getPlatformRepository: () => platformDynamo,
   getActivityLogRepository: () => activityLogDynamo,
+  getResourceRepository: () => resourceDynamo,
+  getPackageRepository: () => packageDynamo,
+  getBookingRepository: () => bookingDynamo,
 };

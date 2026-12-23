@@ -16,6 +16,7 @@ const {
   normalizeRefundWindowDays,
   normalizeCashRefundApprovalThreshold,
 } = require('../utils/refundPolicy');
+const { normalizeCancelGraceMinutes } = require('../utils/cancelGrace');
 
 const SETTINGS_SK = 'SETTINGS';
 
@@ -87,6 +88,9 @@ function normalizeSettings(item, tenantMeta) {
     refundWindowDays: normalizeRefundWindowDays(item?.refund_window_days ?? item?.refundWindowDays),
     cashRefundApprovalThreshold: normalizeCashRefundApprovalThreshold(
       item?.cash_refund_approval_threshold ?? item?.cashRefundApprovalThreshold
+    ),
+    cancelGraceMinutes: normalizeCancelGraceMinutes(
+      item?.cancel_grace_minutes ?? item?.cancelGraceMinutes
     ),
     currency: { code: preset.code, symbol },
   };
@@ -160,6 +164,9 @@ async function updateForTenant(tenantId, payload) {
   const cashRefundApprovalThreshold = payload.cashRefundApprovalThreshold != null
     ? normalizeCashRefundApprovalThreshold(payload.cashRefundApprovalThreshold)
     : current.cashRefundApprovalThreshold;
+  const cancelGraceMinutes = payload.cancelGraceMinutes != null
+    ? normalizeCancelGraceMinutes(payload.cancelGraceMinutes)
+    : current.cancelGraceMinutes;
 
   const receipt = mergeReceipt(current.receipt || DEFAULT_RECEIPT, payload);
   if (payload.removeReceiptLogo) {
@@ -188,6 +195,7 @@ async function updateForTenant(tenantId, payload) {
     discount_limits: discountLimits,
     refund_window_days: refundWindowDays,
     cash_refund_approval_threshold: cashRefundApprovalThreshold,
+    cancel_grace_minutes: cancelGraceMinutes,
     updatedAt: new Date().toISOString(),
   };
 

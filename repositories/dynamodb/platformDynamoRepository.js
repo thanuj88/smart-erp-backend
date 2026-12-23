@@ -12,6 +12,13 @@ const { ROLES, normalizeRole } = require('../../config/permissions');
 const authDynamo = require('./authDynamoRepository');
 const ENTITY = require('../entityTypes');
 const { normalizeEmail } = require('../../utils/staffUsername');
+const {
+  readBusinessType,
+  sanitizeAddons,
+  tenantModuleView,
+  normalizeStoredType,
+} = require('../../config/businessTypes');
+const { readVenueType, normalizeStoredVenue } = require('../../config/venueTypes');
 
 const META_SK = 'METADATA';
 const TRIAL_SK = 'TRIAL';
@@ -66,7 +73,8 @@ class PlatformDynamoRepository {
     this.tableName = databaseConfig.dynamodb.tableName;
   }
 
-  async _tenantRefPut(tenantId, name, slug, status) {
+  async _tenantRefPut(tenantId, name, slug, status, businessType = 'retail', venueType = null) {
+    const business_type = normalizeStoredType(businessType);
     await this.client.send(
       new PutCommand({
         TableName: this.tableName,
@@ -78,6 +86,8 @@ class PlatformDynamoRepository {
           name,
           slug,
           status,
+          business_type,
+          venue_type: business_type === 'booking' ? normalizeStoredVenue(venueType) : null,
           updatedAt: new Date().toISOString(),
         },
       })
@@ -138,7 +148,9 @@ class PlatformDynamoRepository {
       tenantId,
       meta?.name || ref?.name || 'Store',
       meta?.slug || ref?.slug || tenantId,
-      ref?.status || meta?.status || 'active'
+      ref?.status || meta?.status || 'active',
+      meta?.business_type || ref?.business_type,
+      meta?.venue_type || ref?.venue_type
     );
   }
 
@@ -192,6 +204,7 @@ class PlatformDynamoRepository {
           trial_ends_at: trial.Item?.ends_at,
           user_count: await this._countUsersForTenant(tenantId),
           created_at: meta.Item?.createdAt || ref.createdAt,
+          ...tenantModuleView(meta.Item || ref),
         };
       })
     );
@@ -224,6 +237,7 @@ class PlatformDynamoRepository {
       subscription_status: sub.Item?.status,
       subscription_ends_at: sub.Item?.ends_at,
       branches,
+      ...tenantModuleView(meta.Item),
     };
   }
 
@@ -236,12 +250,18 @@ class PlatformDynamoRepository {
     adminPassword,
     adminFullName,
     adminPinHash,
+    businessType,
+    venueType,
+    enabledModules,
   }) {
+    const business_type = readBusinessType(businessType);
+    const venue_type = readVenueType(venueType, business_type);
     const ownerEmail = normalizeEmail(adminEmail);
     if (!ownerEmail) throw new Error('Admin email is required');
     const existingEmail = await authDynamo.findUserByUsernameOrEmail(ownerEmail);
     if (existingEmail) throw new Error('An account with this email already exists');
 
+    const enabled_modules = sanitizeAddons(enabledModules);
     const uniqueSlug = await authDynamo.uniqueSlug(slug || name);
     const ownerUsername =
       adminUsername || (await authDynamo.uniqueUsernameFromEmail({ slug: uniqueSlug }, ownerEmail));
@@ -265,12 +285,15 @@ class PlatformDynamoRepository {
           name,
           slug: uniqueSlug,
           status: 'active',
+          business_type,
+          venue_type,
+          enabled_modules,
           tenantId,
           createdAt: now,
         },
       })
     );
-    await this._tenantRefPut(tenantId, name, uniqueSlug, 'active');
+    await this._tenantRefPut(tenantId, name, uniqueSlug, 'active', business_type, venue_type);
 
     await authDynamo.branches.put(tenantId, branchId, {
       name: 'Main Branch',
@@ -325,7 +348,7 @@ class PlatformDynamoRepository {
     await authDynamo._putLookup('USERNAME', ownerUsername, tenantId, userId);
     await authDynamo._putLookup('EMAIL', ownerEmail, tenantId, userId);
 
-    return { tenantId, branchId, userId, slug: uniqueSlug };
+    return { tenantId, branchId, userId, slug: uniqueSlug, businessType: business_type, venueType: venue_type };
   }
 
   async assignTenantPlan(tenantId, planCode) {
@@ -391,8 +414,68 @@ class PlatformDynamoRepository {
         ExpressionAttributeValues: { ':status': status, ':now': now },
       })
     );
-    await this._tenantRefPut(tenantId, tenant.name, tenant.slug, status);
+    await this._tenantRefPut(tenantId, tenant.name, tenant.slug, status, tenant.business_type, tenant.venue_type);
     return this.getTenant(tenantId);
+  }
+
+  async countSales(tenantId) {
+    const orderDynamo = require('./orderDynamoRepository');
+    const sales = await orderDynamo.queryByTenant(tenantId);
+    const orders = new Set(sales.map((sale) => sale.order_number).filter(Boolean));
+    return orders.size;
+  }
+
+  async updateBusinessType(tenantId, { businessType, venueType, enabledModules, confirm = false }) {
+    const current = await this.getTenant(tenantId);
+    if (!current) throw Object.assign(new Error('Tenant not found'), { status: 404 });
+
+    const nextType = businessType == null || businessType === ''
+      ? current.business_type
+      : readBusinessType(businessType);
+    let nextVenue;
+    if (venueType !== undefined) nextVenue = readVenueType(venueType, nextType);
+    else nextVenue = nextType === 'booking' ? current.venue_type || null : null;
+    const nextAddons = enabledModules === undefined
+      ? current.enabled_modules || []
+      : sanitizeAddons(enabledModules);
+
+    if (nextType !== current.business_type && !confirm) {
+      const saleCount = await this.countSales(tenantId);
+      if (saleCount > 0) {
+        throw Object.assign(
+          new Error('This shop already has sales. Confirm to change the business type.'),
+          { status: 409, saleCount }
+        );
+      }
+    }
+
+    const now = new Date().toISOString();
+    await this.client.send(
+      new UpdateCommand({
+        TableName: this.tableName,
+        Key: { PK: tenantPk(tenantId), SK: META_SK },
+        UpdateExpression: 'SET business_type = :type, venue_type = :venue, enabled_modules = :mods, updatedAt = :now',
+        ExpressionAttributeValues: {
+          ':type': nextType,
+          ':venue': nextVenue,
+          ':mods': nextAddons,
+          ':now': now,
+        },
+      })
+    );
+    await this._tenantRefPut(tenantId, current.name, current.slug, current.status, nextType, nextVenue);
+    return this.getTenant(tenantId);
+  }
+
+  async setEnabledModules(tenantId, enabledModules) {
+    const current = await this.getTenant(tenantId);
+    if (!current) throw Object.assign(new Error('Tenant not found'), { status: 404 });
+    return this.updateBusinessType(tenantId, {
+      businessType: current.business_type,
+      venueType: current.venue_type,
+      enabledModules,
+      confirm: true,
+    });
   }
 
   async listPlans() {

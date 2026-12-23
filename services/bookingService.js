@@ -1,0 +1,699 @@
+const resourceRepository = require('../repositories/dynamodb/resourceDynamoRepository');
+const packageRepository = require('../repositories/dynamodb/packageDynamoRepository');
+const bookingRepository = require('../repositories/dynamodb/bookingDynamoRepository');
+const productRepository = require('../repositories/dynamodb/productDynamoRepository');
+const customerRepository = require('../repositories/dynamodb/customerDynamoRepository');
+const { getOrderRepository, getAuthRepository } = require('../repositories/factory');
+const { resolveModules } = require('../config/businessTypes');
+const { priceSession } = require('../utils/sessionPricing');
+const { applyPackageRates } = require('../utils/salePricing');
+const promotionService = require('./promotionService');
+const {
+  addMinutes,
+  parseWall,
+  slotKeys,
+  gridMinutes,
+  assertWithinHours,
+  timestampAtOffset,
+} = require('../utils/bookingSlots');
+const { mergeInstallmentLines } = require('../utils/installmentLines');
+const { readAnswers } = require('../utils/packageQuestions');
+const { holdUntil, randomCheckinCode, allCheckinCodes, isHeld } = require('../utils/checkinCode');
+const { matchApprover, PIN_REJECTED, DEFAULT_DISCOUNT_LIMITS } = require('../utils/discountPolicy');
+const tenantSettingsService = require('./tenantSettingsService');
+const { cancelChargeRequired } = require('../utils/cancelGrace');
+const bcrypt = require('bcryptjs');
+
+const OPEN_STATUSES = new Set(['reserved', 'checked_in']);
+const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9_-]{8,128}$/;
+
+function bad(message, status = 400, extra) {
+  return Object.assign(new Error(message), { status, ...extra });
+}
+
+function asMoney(value, label) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < 0) throw bad(`${label} must be zero or more`);
+  return Math.round(number * 100) / 100;
+}
+
+function asWhole(value, label, min) {
+  const number = Number(value);
+  if (!Number.isInteger(number) || number < min) throw bad(`${label} must be at least ${min}`);
+  return number;
+}
+
+function manualCount(booking) {
+  return (booking.extensions || []).filter((entry) => !entry.auto).length;
+}
+
+function autoCount(booking) {
+  return (booking.extensions || []).filter((entry) => entry.auto).length;
+}
+
+async function loadPromotions(tenantId) {
+  return promotionService.getActive(tenantId);
+}
+
+function pricingInput(booking, checkedOutAt, promotions = []) {
+  const rates = applyPackageRates(booking, promotions);
+  return {
+    basePrice: rates.basePrice,
+    people: booking.people,
+    includedPeople: booking.included_people,
+    pricePerExtraPerson: rates.pricePerExtraPerson,
+    extensionPrice: rates.extensionPrice,
+    extensionMinutes: booking.extension_minutes,
+    graceMinutes: booking.grace_minutes,
+    plannedEndsAt: booking.planned_ends_at,
+    checkedOutAt,
+    manualExtensions: manualCount(booking),
+  };
+}
+
+function billedAutoBlocks(booking, checkedOutAt, promotions = []) {
+  const priced = priceSession(pricingInput(booking, checkedOutAt, promotions));
+  const suppressed = Math.max(0, Number(booking.suppressed_auto_blocks) || 0);
+  return {
+    priced,
+    autoBlocks: Math.max(0, priced.overtimeBlocks - suppressed),
+  };
+}
+
+function chargeFor(booking, checkedOutAt, promotions = []) {
+  const { priced, autoBlocks } = billedAutoBlocks(booking, checkedOutAt, promotions);
+  const rates = applyPackageRates(booking, promotions);
+  const extension = Number(rates.extensionPrice) || 0;
+  const removed = Math.max(0, priced.overtimeBlocks - autoBlocks);
+  return {
+    ...priced,
+    overtimeBlocks: autoBlocks,
+    overtimeAmount: Math.round(autoBlocks * extension * 100) / 100,
+    charge: Math.round((priced.charge - removed * extension) * 100) / 100,
+    promotion: rates.promotion,
+  };
+}
+
+function remainingMinutes(booking, nowMs) {
+  if (booking.status !== 'checked_in' || !booking.planned_ends_at) return null;
+  return Math.ceil((Date.parse(booking.planned_ends_at) - nowMs) / 60000);
+}
+
+function badgeFor(booking, nowMs) {
+  const remaining = remainingMinutes(booking, nowMs);
+  if (remaining == null) return null;
+  if (remaining <= 0) return 'overdue';
+  if (remaining <= 10) return 'ending_soon';
+  return null;
+}
+
+function decorate(booking, now = new Date(), promotions = []) {
+  const nowMs = now.getTime();
+  const quote = booking.status === 'checked_in' || booking.status === 'completed'
+    ? chargeFor(booking, booking.checked_out_at || now.toISOString(), promotions)
+    : chargeFor({ ...booking, extensions: booking.extensions || [] }, booking.planned_ends_at, promotions);
+  return {
+    ...booking,
+    extensions: booking.extensions || [],
+    remaining_minutes: remainingMinutes(booking, nowMs),
+    badge: badgeFor(booking, nowMs),
+    charge_preview: quote.charge,
+    overtime_blocks: quote.overtimeBlocks,
+    promotion_id: quote.promotion?.id || null,
+    promotion_percent: quote.promotion ? Number(quote.promotion.percent) || 0 : 0,
+    charge_breakdown: {
+      base_price: quote.basePrice,
+      extra_people: quote.extraPeople,
+      extra_people_amount: quote.extraPeopleAmount,
+      manual_extensions: quote.manualExtensions,
+      manual_amount: quote.manualAmount,
+      overtime_blocks: quote.overtimeBlocks,
+      overtime_amount: quote.overtimeAmount,
+      charge: quote.charge,
+    },
+  };
+}
+
+async function decorateBooking(tenantId, booking, now = new Date()) {
+  return decorate(booking, now, await loadPromotions(tenantId));
+}
+
+/** Shared resources count people per slot (SLOTCAP#); exclusive ones lock the slot (SLOT#). */
+function lockKeys(booking, from, to) {
+  const keys = slotKeys(booking.resource_id, from, to, booking.slot_minutes).map((slot) => slot.sk);
+  if (booking.booking_mode !== 'shared') return keys;
+  return keys.map((sk) => sk.replace(/^SLOT#/, 'SLOTCAP#'));
+}
+
+async function loadSetup(tenantId) {
+  const [resources, packages] = await Promise.all([
+    resourceRepository.getAll(tenantId),
+    packageRepository.getAll(tenantId),
+  ]);
+  return { resources, packages, slotMinutes: gridMinutes(packages) };
+}
+
+function activeResource(resources, id, { allowInactive = false } = {}) {
+  const resource = resources.find((item) => String(item.id) === String(id));
+  if (!resource || (!allowInactive && resource.is_active === false)) throw bad('Resource not found', 404);
+  return resource;
+}
+
+function activePackage(packages, id) {
+  const pkg = packages.find((item) => String(item.id) === String(id));
+  if (!pkg || pkg.is_active === false) throw bad('Package not found', 404);
+  return pkg;
+}
+
+async function syncAutoExtensions(tenantId, booking, nowIso) {
+  if (booking.status !== 'checked_in') return booking;
+  const { autoBlocks } = billedAutoBlocks(booking, nowIso);
+  const existing = (booking.extensions || []).filter((entry) => entry.auto);
+  if (existing.length === autoBlocks) return booking;
+
+  let extensions = booking.extensions || [];
+  let slotSks = booking.slot_sks || [];
+  if (existing.length > autoBlocks) {
+    const keep = existing.slice(0, autoBlocks);
+    const dropped = existing.slice(autoBlocks);
+    const droppedSks = new Set(dropped.flatMap((entry) => entry.slot_sks || []));
+    extensions = extensions.filter((entry) => !entry.auto).concat(keep);
+    slotSks = slotSks.filter((sk) => !droppedSks.has(sk));
+    return bookingRepository.replaceSlots(tenantId, booking, { extensions }, slotSks);
+  }
+
+  const additions = [];
+  const newSks = [];
+  for (let index = existing.length; index < autoBlocks; index += 1) {
+    const from = addMinutes(booking.planned_ends_at, index * booking.extension_minutes);
+    const to = addMinutes(booking.planned_ends_at, (index + 1) * booking.extension_minutes);
+    const keys = lockKeys(booking, from, to);
+    additions.push({
+      at: nowIso,
+      minutes: booking.extension_minutes,
+      price: booking.extension_price,
+      auto: true,
+      slot_sks: keys,
+    });
+    newSks.push(...keys);
+  }
+  try {
+    return await bookingRepository.replaceSlots(
+      tenantId,
+      booking,
+      { extensions: extensions.concat(additions) },
+      [...slotSks, ...newSks]
+    );
+  } catch (error) {
+    if (error.status !== 409) throw error;
+    const unlocked = additions.map((entry) => ({ ...entry, slot_sks: [], unlocked: true }));
+    return bookingRepository.replaceSlots(
+      tenantId,
+      booking,
+      { extensions: extensions.concat(unlocked) },
+      slotSks
+    );
+  }
+}
+
+async function verifyManagerPin(tenantId, user, managerPin) {
+  const users = await getAuthRepository().users.queryByTenant(tenantId);
+  const approver = await matchApprover({
+    pin: managerPin,
+    users,
+    limits: DEFAULT_DISCOUNT_LIMITS,
+    requiredPercent: 0,
+    sellerId: user?.id,
+    comparePin: (pin, hash) => bcrypt.compare(String(pin), String(hash)),
+  });
+  if (!approver) throw bad(PIN_REJECTED, 400);
+  return approver;
+}
+
+async function customerFields(tenantId, customerId) {
+  if (customerId == null || customerId === '') {
+    return { customer_id: null, customer_name: null, customer_phone: null };
+  }
+  const customer = await customerRepository.getById(tenantId, customerId);
+  if (!customer) throw bad('Customer not found', 404);
+  return {
+    customer_id: String(customer.id),
+    customer_name: customer.name || null,
+    customer_phone: customer.phone || null,
+  };
+}
+
+function overlapsDate(booking, date) {
+  if (!date) return true;
+  if (booking.service_date === date) return true;
+  if (!booking.planned_ends_at) return false;
+  try {
+    return parseWall(booking.planned_ends_at).date === date;
+  } catch {
+    return false;
+  }
+}
+
+function spanDates(booking) {
+  const start = booking.service_date;
+  if (!start) return null;
+  let end = start;
+  if (booking.planned_ends_at) {
+    try {
+      end = parseWall(booking.planned_ends_at).date;
+    } catch {
+      end = start;
+    }
+  }
+  return { start, end };
+}
+
+function overlapsRange(booking, from, to) {
+  const span = spanDates(booking);
+  if (!span) return false;
+  return span.start <= to && span.end >= from;
+}
+
+async function listBookings(tenantId, date, now = new Date(), range = {}) {
+  const rows = await bookingRepository.list(tenantId);
+  const from = range?.from || null;
+  const to = range?.to || null;
+  const selected = rows.filter((booking) => {
+    if (date) return overlapsDate(booking, date);
+    if (from && to) return overlapsRange(booking, from, to);
+    return true;
+  });
+  const synced = [];
+  for (const booking of selected) {
+    if (booking.status === 'checked_in') {
+      synced.push(await syncAutoExtensions(tenantId, booking, now.toISOString()));
+    } else {
+      synced.push(booking);
+    }
+  }
+  const promotions = await loadPromotions(tenantId);
+  return synced.map((booking) => decorate(booking, now, promotions));
+}
+
+async function getBooking(tenantId, id, now = new Date()) {
+  const booking = await bookingRepository.getById(tenantId, id);
+  if (!booking) return null;
+  const synced = booking.status === 'checked_in'
+    ? await syncAutoExtensions(tenantId, booking, now.toISOString())
+    : booking;
+  return decorateBooking(tenantId, synced, now);
+}
+
+async function assignCheckinCode(tenantId, bookingId, now = new Date()) {
+  const nowIso = now.toISOString();
+  const availableAt = holdUntil(now);
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    const code = randomCheckinCode();
+    if (await bookingRepository.claimCheckinCode(tenantId, code, bookingId, nowIso, availableAt)) {
+      return { checkin_code: code, checkin_code_until: availableAt };
+    }
+  }
+
+  const held = new Set(
+    (await bookingRepository.listCheckinCodes(tenantId))
+      .filter((row) => isHeld(row, nowIso))
+      .map((row) => row.code)
+  );
+  const free = allCheckinCodes().find((code) => !held.has(code));
+  if (!free) throw bad('No check-in numbers are free right now', 409);
+  if (!(await bookingRepository.claimCheckinCode(tenantId, free, bookingId, nowIso, availableAt))) {
+    throw bad('Could not assign a check-in number', 409);
+  }
+  return { checkin_code: free, checkin_code_until: availableAt };
+}
+
+async function createBooking(tenantId, input, now = new Date()) {
+  const setup = await loadSetup(tenantId);
+  const walkIn = input.walkIn === true || input.walk_in === true;
+  const resource = activeResource(setup.resources, input.resourceId || input.resource_id, { allowInactive: walkIn });
+  const pkg = activePackage(setup.packages, input.packageId || input.package_id);
+  const linked = pkg.resource_ids || [];
+  if (linked.length && !linked.map(String).includes(String(resource.id))) {
+    throw bad('This package is not sold on that resource');
+  }
+
+  const people = asWhole(input.people ?? pkg.included_people ?? 1, 'people', 1);
+  const capacity = Number(resource.capacity) || people;
+  if (people > capacity) {
+    throw bad('This resource cannot take that many people');
+  }
+
+  const startsAt = input.startsAt || input.starts_at;
+  if (!startsAt) throw bad('starts_at is required');
+  parseWall(startsAt);
+  if (!walkIn) assertWithinHours(resource.opening_hours, startsAt);
+
+  const plannedEndsAt = addMinutes(startsAt, pkg.base_minutes);
+  const slotMinutes = setup.slotMinutes;
+  const bookingMode = resource.booking_mode === 'shared' ? 'shared' : 'exclusive';
+  const bookWhole = pkg.book_whole === true;
+  const slotPeople = bookWhole && bookingMode === 'shared' ? capacity : people;
+  const keys = lockKeys(
+    { resource_id: resource.id, slot_minutes: slotMinutes, booking_mode: bookingMode },
+    startsAt,
+    plannedEndsAt
+  );
+  if (!keys.length) throw bad('The package does not cover a bookable time');
+
+  const customer = await customerFields(tenantId, input.customerId ?? input.customer_id);
+  const guestName = String(input.customerName || input.customer_name || '').trim().slice(0, 80);
+  if (!customer.customer_id && guestName) customer.customer_name = guestName;
+  const answers = readAnswers(pkg.questions, input.answers);
+  const id = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
+  const nowIso = now.toISOString();
+  const data = {
+    resource_id: String(resource.id),
+    resource_name: resource.name,
+    package_id: String(pkg.id),
+    package_name: pkg.name,
+    ...customer,
+    starts_at: startsAt,
+    planned_ends_at: plannedEndsAt,
+    service_date: parseWall(startsAt).date,
+    people,
+    slot_people: slotPeople,
+    book_whole: bookWhole,
+    booking_mode: bookingMode,
+    capacity,
+    status: walkIn ? 'checked_in' : 'reserved',
+    deposit: input.deposit != null && input.deposit !== '' ? asMoney(input.deposit, 'deposit') : 0,
+    notes: input.notes ? String(input.notes).slice(0, 500) : null,
+    answers,
+    checked_in_at: walkIn ? startsAt : null,
+    checked_out_at: null,
+    extensions: [],
+    suppressed_auto_blocks: 0,
+    order_number: null,
+    base_price: Number(pkg.base_price) || 0,
+    base_minutes: pkg.base_minutes,
+    extension_minutes: pkg.extension_minutes,
+    extension_price: Number(pkg.extension_price) || 0,
+    grace_minutes: pkg.grace_minutes,
+    included_people: pkg.included_people,
+    price_per_extra_person: Number(pkg.price_per_extra_person) || 0,
+    slot_minutes: slotMinutes,
+    tenant_id: String(tenantId),
+    createdAt: nowIso,
+    checkin_code: null,
+    checkin_code_until: null,
+  };
+  let assigned = null;
+  if (walkIn) {
+    assigned = await assignCheckinCode(tenantId, id, now);
+    data.checkin_code = assigned.checkin_code;
+    data.checkin_code_until = assigned.checkin_code_until;
+  }
+  try {
+    const created = await bookingRepository.createWithSlots(tenantId, id, data, keys);
+    return decorateBooking(tenantId, created, now);
+  } catch (error) {
+    if (assigned) await bookingRepository.releaseCheckinCode(tenantId, assigned.checkin_code, id);
+    throw error;
+  }
+}
+
+async function requireOpen(tenantId, id) {
+  const booking = await bookingRepository.getById(tenantId, id);
+  if (!booking) throw bad('Booking not found', 404);
+  return booking;
+}
+
+async function checkIn(tenantId, id, input, now = new Date()) {
+  const booking = await requireOpen(tenantId, id);
+  if (booking.status !== 'reserved') throw bad('Only a reserved booking can be checked in');
+  const at = input?.startsAt || input?.starts_at;
+  if (!at) throw bad('starts_at is required');
+  parseWall(at);
+  const plannedEndsAt = addMinutes(at, booking.base_minutes + manualCount(booking) * booking.extension_minutes);
+  const keys = lockKeys(booking, at, plannedEndsAt);
+  const assigned = booking.checkin_code
+    ? { checkin_code: booking.checkin_code, checkin_code_until: booking.checkin_code_until }
+    : await assignCheckinCode(tenantId, booking.id, now);
+  try {
+    const updated = await bookingRepository.replaceSlots(tenantId, booking, {
+      status: 'checked_in',
+      checked_in_at: at,
+      starts_at: at,
+      planned_ends_at: plannedEndsAt,
+      service_date: parseWall(at).date,
+      checkin_code: assigned.checkin_code,
+      checkin_code_until: assigned.checkin_code_until,
+    }, keys);
+    return decorateBooking(tenantId, updated, now);
+  } catch (error) {
+    if (!booking.checkin_code) {
+      await bookingRepository.releaseCheckinCode(tenantId, assigned.checkin_code, booking.id);
+    }
+    throw error;
+  }
+}
+
+async function extendBooking(tenantId, id, now = new Date()) {
+  let booking = await requireOpen(tenantId, id);
+  if (booking.status !== 'checked_in') throw bad('Check the session in before extending it');
+  booking = await syncAutoExtensions(tenantId, booking, now.toISOString());
+  const offset = parseWall(booking.starts_at).offsetMinutes;
+  const at = timestampAtOffset(now.getTime(), offset);
+  const plannedEndsAt = addMinutes(booking.planned_ends_at, booking.extension_minutes);
+  const from = booking.checked_in_at || booking.starts_at;
+  const keys = lockKeys(booking, from, plannedEndsAt);
+  const extension = {
+    at,
+    minutes: booking.extension_minutes,
+    price: booking.extension_price,
+    auto: false,
+    slot_sks: keys,
+  };
+  const manuals = (booking.extensions || []).filter((entry) => !entry.auto);
+  const updated = await bookingRepository.replaceSlots(tenantId, booking, {
+    planned_ends_at: plannedEndsAt,
+    extensions: [...manuals, extension],
+  }, keys);
+  return decorateBooking(tenantId, updated, now);
+}
+
+async function removeAutoExtension(tenantId, user, id, managerPin, now = new Date()) {
+  const booking = await requireOpen(tenantId, id);
+  if (booking.status !== 'checked_in') throw bad('Overtime can only be removed before checkout');
+  const autos = (booking.extensions || []).filter((entry) => entry.auto);
+  if (!autos.length) throw bad('There is no overtime block to remove');
+  await verifyManagerPin(tenantId, user, managerPin);
+  const removed = autos[autos.length - 1];
+  const dropped = new Set(removed.slot_sks || []);
+  const extensions = (booking.extensions || []).filter((entry) => entry !== removed);
+  const slotSks = (booking.slot_sks || []).filter((sk) => !dropped.has(sk));
+  const updated = await bookingRepository.replaceSlots(tenantId, booking, {
+    extensions,
+    suppressed_auto_blocks: (Number(booking.suppressed_auto_blocks) || 0) + 1,
+  }, slotSks);
+  return decorateBooking(tenantId, updated, now);
+}
+
+async function setStatus(tenantId, id, status, allowed, now = new Date()) {
+  const booking = await requireOpen(tenantId, id);
+  if (!allowed.includes(booking.status)) throw bad(`Cannot mark a ${booking.status} booking as ${status}`);
+  const updated = await bookingRepository.replaceSlots(tenantId, booking, { status }, []);
+  return decorateBooking(tenantId, updated, now);
+}
+
+async function saveAddOns(tenantId, id, input, now = new Date()) {
+  const booking = await requireOpen(tenantId, id);
+  if (booking.status !== 'checked_in') throw bad('Add-ons can only be saved on a checked-in session');
+
+  const meta = await getAuthRepository().getTenantMeta(tenantId);
+  const modules = resolveModules(meta || {});
+  if (!modules.includes('inventory')) throw bad('Stock items are not enabled for this business', 403);
+
+  const rawLines = Array.isArray(input.lines) ? input.lines : [];
+  const merged = rawLines.length ? mergeInstallmentLines(rawLines) : [];
+  const addOns = [];
+  for (const line of merged) {
+    const item = await productRepository.getById(tenantId, line.itemId);
+    if (!item) throw bad(`Item not found: ${line.itemId}`, 404);
+    addOns.push({
+      item_id: String(item.id),
+      name: item.name,
+      quantity: line.quantity,
+      unit_price: Number(item.selling_price ?? item.price) || 0,
+    });
+  }
+
+  const updated = await bookingRepository.update(tenantId, id, { add_ons: addOns });
+  return decorateBooking(tenantId, updated, now);
+}
+
+async function cancelBooking(tenantId, id, options = {}, now = new Date()) {
+  const input = options && typeof options === 'object' && !(options instanceof Date) ? options : {};
+  const atNow = options instanceof Date ? options : now;
+  let booking = await requireOpen(tenantId, id);
+
+  if (booking.status === 'cancelled' && booking.order_number) {
+    return {
+      booking: await decorateBooking(tenantId, booking, atNow),
+      order_number: booking.order_number,
+      replayed: true,
+    };
+  }
+  if (!['reserved', 'checked_in'].includes(booking.status)) {
+    throw bad(`Cannot mark a ${booking.status} booking as cancelled`);
+  }
+
+  if (booking.status === 'checked_in') {
+    booking = await syncAutoExtensions(tenantId, booking, atNow.toISOString());
+    const settings = await tenantSettingsService.getForTenant(tenantId);
+    if (cancelChargeRequired(booking, settings.cancelGraceMinutes, atNow)) {
+      return settleCancelledSession(tenantId, input.user, booking, input, atNow);
+    }
+  }
+
+  const updated = await bookingRepository.replaceSlots(tenantId, booking, { status: 'cancelled' }, []);
+  return decorateBooking(tenantId, updated, atNow);
+}
+
+async function settleCancelledSession(tenantId, user, booking, input, now) {
+  if (!user) throw bad('Payment is required to cancel this session', 402, { code: 'CANCEL_PAYMENT_REQUIRED' });
+
+  const requestedKey = String(input.idempotencyKey || input.idempotency_key || '').trim();
+  if (!IDEMPOTENCY_KEY_PATTERN.test(requestedKey)) {
+    const quote = chargeFor(booking, now.toISOString(), await loadPromotions(tenantId));
+    throw bad('Payment is required to cancel this session', 402, {
+      code: 'CANCEL_PAYMENT_REQUIRED',
+      charge: quote.charge,
+    });
+  }
+
+  const idempotencyKey = await bookingRepository.claimCheckout(tenantId, booking.id, requestedKey);
+  const offset = parseWall(booking.starts_at).offsetMinutes;
+  const at = input.checkedOutAt || input.checked_out_at || timestampAtOffset(now.getTime(), offset);
+  parseWall(at);
+  const quote = chargeFor(booking, at, await loadPromotions(tenantId));
+
+  const meta = await getAuthRepository().getTenantMeta(tenantId);
+  const modules = resolveModules(meta || {});
+  const rawLines = Array.isArray(input.lines) ? input.lines : [];
+  if (rawLines.length && !modules.includes('inventory')) {
+    throw bad('Stock items are not enabled for this business', 403);
+  }
+  const retailLines = rawLines.length ? mergeInstallmentLines(rawLines) : [];
+  const sale = await getOrderRepository().processCashSale(tenantId, user, {
+    lines: [
+      {
+        lineType: 'service',
+        name: booking.package_name || 'Booking',
+        unitPrice: quote.charge,
+        quantity: 1,
+        bookingId: booking.id,
+        categoryName: 'Bookings',
+      },
+      ...retailLines,
+    ],
+    idempotencyKey,
+    customerId: booking.customer_id,
+    customerName: booking.customer_name,
+    customerPhone: booking.customer_phone,
+    shipping: input.shipping,
+    shippingPercent: input.shippingPercent,
+    discount: input.discount,
+    discountPercent: input.discountPercent,
+    discountReason: input.discountReason,
+    managerPin: input.managerPin,
+  });
+
+  const cancelled = await bookingRepository.replaceSlots(tenantId, booking, {
+    status: 'cancelled',
+    checked_out_at: at,
+    order_number: sale.order_number,
+    extensions: booking.extensions || [],
+  }, []);
+  return {
+    booking: await decorateBooking(tenantId, cancelled, now),
+    order_number: sale.order_number,
+    sale,
+    replayed: Boolean(sale.replayed),
+  };
+}
+
+async function checkout(tenantId, user, id, input, now = new Date()) {
+  let booking = await requireOpen(tenantId, id);
+  if (booking.status === 'completed' && booking.order_number) {
+    return { booking: await decorateBooking(tenantId, booking, now), order_number: booking.order_number, replayed: true };
+  }
+  if (booking.status !== 'checked_in') throw bad('Check the session in before checkout');
+
+  const requestedKey = String(input.idempotencyKey || input.idempotency_key || '').trim();
+  if (!IDEMPOTENCY_KEY_PATTERN.test(requestedKey)) {
+    throw bad('idempotencyKey is required (8-128 letters, digits, - or _)');
+  }
+  const idempotencyKey = await bookingRepository.claimCheckout(tenantId, id, requestedKey);
+  booking = await syncAutoExtensions(tenantId, booking, now.toISOString());
+  const offset = parseWall(booking.starts_at).offsetMinutes;
+  const at = input.checkedOutAt || input.checked_out_at || timestampAtOffset(now.getTime(), offset);
+  parseWall(at);
+  const quote = chargeFor(booking, at, await loadPromotions(tenantId));
+
+  const meta = await getAuthRepository().getTenantMeta(tenantId);
+  const modules = resolveModules(meta || {});
+  const rawLines = Array.isArray(input.lines) ? input.lines : [];
+  if (rawLines.length && !modules.includes('inventory')) {
+    throw bad('Stock items are not enabled for this business', 403);
+  }
+  const retailLines = rawLines.length ? mergeInstallmentLines(rawLines) : [];
+  const serviceLine = {
+    lineType: 'service',
+    name: booking.package_name || 'Booking',
+    unitPrice: quote.charge,
+    quantity: 1,
+    bookingId: booking.id,
+    categoryName: 'Bookings',
+  };
+
+  const sale = await getOrderRepository().processCashSale(tenantId, user, {
+    lines: [serviceLine, ...retailLines],
+    idempotencyKey,
+    customerId: booking.customer_id,
+    customerName: booking.customer_name,
+    customerPhone: booking.customer_phone,
+    shipping: input.shipping,
+    shippingPercent: input.shippingPercent,
+    discount: input.discount,
+    discountPercent: input.discountPercent,
+    discountReason: input.discountReason,
+    managerPin: input.managerPin,
+  });
+
+  const from = booking.checked_in_at || booking.starts_at;
+  const used = lockKeys(booking, from, at);
+  const completed = await bookingRepository.replaceSlots(tenantId, booking, {
+    status: 'completed',
+    checked_out_at: at,
+    order_number: sale.order_number,
+    extensions: booking.extensions || [],
+  }, used);
+  return {
+    booking: await decorateBooking(tenantId, completed, now),
+    order_number: sale.order_number,
+    sale,
+    replayed: Boolean(sale.replayed),
+  };
+}
+
+module.exports = {
+  OPEN_STATUSES,
+  decorate,
+  chargeFor,
+  listBookings,
+  getBooking,
+  createBooking,
+  checkIn,
+  extendBooking,
+  saveAddOns,
+  removeAutoExtension,
+  cancelBooking,
+  markNoShow: (tenantId, id, now) => setStatus(tenantId, id, 'no_show', ['reserved'], now),
+  checkout,
+};

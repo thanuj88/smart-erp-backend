@@ -11,6 +11,9 @@ const mailer = require('../services/mailer');
 const { loginChallengeFailure, needsCaptcha, isMobileClient } = require('../utils/loginChallenge');
 const { phoneValidationMessage, toE164, getCountry } = require('../utils/phone');
 const { pinProblem } = require('../utils/pin');
+const { resolveModules } = require('../config/businessTypes');
+const { venueProfile } = require('../config/venueTypes');
+const { seedStarterSafely } = require('../services/venueStarterService');
 
 function clientMeta(req) {
   return {
@@ -28,9 +31,17 @@ async function formatUserResponse(user, trialEndsAt) {
   let tenantSlug = null;
   let tenantSettings = null;
   let currency = null;
+  let businessType = 'retail';
+  let venueType = null;
+  let venue = null;
+  let modules = resolveModules({});
   if (user.tenant_id) {
     const meta = await getAuthRepository().getTenantMeta(user.tenant_id);
     tenantSlug = meta?.slug || null;
+    businessType = meta?.business_type || 'retail';
+    venueType = meta?.venue_type || null;
+    venue = venueProfile(meta || {});
+    modules = resolveModules(meta || {});
     tenantSettings = await tenantSettingsService.getForTenant(user.tenant_id);
     currency = tenantSettings.currency;
   }
@@ -51,6 +62,10 @@ async function formatUserResponse(user, trialEndsAt) {
     trialEndsAt: trialEndsAt || null,
     currency,
     tenantSettings,
+    businessType,
+    venueType,
+    venueProfile: venue,
+    modules,
     hasPin: Boolean(credentialSource?.pin_hash),
   };
 }
@@ -86,7 +101,18 @@ async function assertAccountActive(user, tenantId) {
 
 const register = async (req, res) => {
   try {
-    const { email, password, fullName, businessName, captchaToken, country, phone } = req.body;
+    const {
+      email,
+      password,
+      fullName,
+      businessName,
+      captchaToken,
+      country,
+      phone,
+      businessType,
+      venueType,
+      enabledModules,
+    } = req.body;
 
     if (!email || !password || !fullName || !businessName) {
       return res.status(400).json({ error: 'Email, password, full name, and business name are required' });
@@ -118,14 +144,25 @@ const register = async (req, res) => {
     }
 
     const passwordHash = await bcrypt.hash(password, authConfig.bcryptRounds);
-    const { userId, tenantId, trialEndsAt } = await getAuthRepository().registerTenantOwner({
-      businessName,
-      fullName,
-      email,
-      passwordHash,
-      phone: toE164(phone, selectedCountry.code),
-      countryCode: selectedCountry.code,
-    });
+    let registered;
+    try {
+      registered = await getAuthRepository().registerTenantOwner({
+        businessName,
+        fullName,
+        email,
+        passwordHash,
+        phone: toE164(phone, selectedCountry.code),
+        countryCode: selectedCountry.code,
+        businessType,
+        venueType,
+        enabledModules,
+      });
+    } catch (error) {
+      if (error.status) return res.status(error.status).json({ error: error.message });
+      throw error;
+    }
+    const { userId, tenantId } = registered;
+    await seedStarterSafely(tenantId, registered.businessType, registered.venueType);
 
     await tenantSettingsService.updateForTenant(tenantId, {
       businessName,

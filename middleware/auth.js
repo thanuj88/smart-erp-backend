@@ -101,6 +101,14 @@ const requireTeller = (req, res, next) => {
   next();
 };
 
+/** Walk-in check-in is front-desk work for tellers and store admins. */
+const requireCheckIn = (req, res, next) => {
+  if (canSellUser(req.user) || isAdminUser(req.user)) {
+    return next();
+  }
+  return res.status(403).json({ error: 'Access denied. Check-in permission required.' });
+};
+
 const requireTenantAdmin = (req, res, next) => {
   if (!userHasAnyPermission(req.user?.permissions, [PERMISSIONS.USERS_MANAGE, PERMISSIONS.PLATFORM_MANAGE])) {
     return res.status(403).json({ error: 'Access denied. User management permission required.' });
@@ -113,6 +121,7 @@ module.exports = {
   requireAdmin,
   requireInventoryManage,
   requireTeller,
+  requireCheckIn,
   requireTenantAdmin,
   requireReportsAccess,
   isAdminUser,

@@ -11,8 +11,11 @@ const {
   updatePlanStatus
 } = require('../controllers/installmentPlanController');
 
+const requireModule = require('../middleware/requireModule');
+
 // All routes require authentication and an installment-capable role
 router.use(authenticate);
+router.use(requireModule('installments'));
 router.use(canWorkInstallments);
 
 // GET /api/installment-plans - Get all installment plans

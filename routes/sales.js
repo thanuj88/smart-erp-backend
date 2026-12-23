@@ -5,6 +5,7 @@ const saleController = require('../controllers/saleController');
 const { authenticate, requireAdmin, requireTeller, requireReportsAccess } = require('../middleware/auth');
 const validate = require('../middleware/validate');
 const redactCost = require('../middleware/redactCost');
+const requireModule = require('../middleware/requireModule');
 
 // All routes require authentication
 router.use(authenticate);
@@ -13,6 +14,7 @@ router.use(redactCost);
 
 // Process a cash sale (Teller and Admin)
 router.post('/cash', [
+  requireModule('retailPos'),
   requireTeller,
   body('itemId').not().exists().withMessage('Use lines instead of itemId'),
   body('quantity').not().exists().withMessage('Use lines instead of quantity'),
@@ -31,6 +33,7 @@ router.post('/cash', [
 
 // Process an installment sale (Teller and Admin)
 router.post('/installment', [
+  requireModule('installments'),
   requireTeller,
   body('itemId').not().exists().withMessage('Use lines instead of itemId'),
   body('quantity').not().exists().withMessage('Use lines instead of quantity'),

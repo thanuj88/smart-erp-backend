@@ -1,4 +1,4 @@
-require('dotenv').config();
+require('./config/loadEnv').loadEnv();
 const express = require('express');
 const { applyHttpMiddleware, allowedOrigins } = require('./config/http');
 const { authenticate } = require('./middleware/auth');
@@ -43,6 +43,9 @@ app.use('/api/auth', require('./routes/auth'));
 app.use('/api/items', require('./routes/items'));
 app.use('/api/categories', require('./routes/categories'));
 app.use('/api/promotions', require('./routes/promotions'));
+app.use('/api/resources', require('./routes/resources'));
+app.use('/api/packages', require('./routes/packages'));
+app.use('/api/bookings', require('./routes/bookings'));
 app.use('/api/sales', require('./routes/sales'));
 app.use('/api/users', require('./routes/users'));
 app.use('/api/installment-settings', require('./routes/installmentSettings'));

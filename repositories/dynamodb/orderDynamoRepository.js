@@ -268,6 +268,27 @@ class OrderDynamoRepository extends BaseDynamoRepository {
 
     const resolvedLines = [];
     for (const line of lines) {
+      if (line.lineType === 'service' || line.line_type === 'service') {
+        const unit = Number(line.unitPrice ?? line.unit_price);
+        const name = String(line.name || '').trim();
+        const quantity = Number(line.quantity) || 1;
+        if (!name || !Number.isFinite(unit) || unit < 0 || !Number.isInteger(quantity) || quantity < 1) {
+          throw Object.assign(new Error('A session charge needs a name, price, and quantity'), { status: 400 });
+        }
+        resolvedLines.push({
+          itemId: null,
+          quantity,
+          lineType: 'service',
+          bookingId: line.bookingId || line.booking_id || null,
+          item: {
+            name,
+            selling_price: unit,
+            buying_price: 0,
+            category_name: line.categoryName || line.category_name || 'Bookings',
+          },
+        });
+        continue;
+      }
       const item = await productDynamoRepository.getById(tenantId, line.itemId);
       if (!item) {
         throw Object.assign(new Error(`Item not found: ${line.itemId}`), { status: 404 });
@@ -301,7 +322,7 @@ class OrderDynamoRepository extends BaseDynamoRepository {
       const saleId = index === 0 ? firstSaleId : `${Date.now()}${index}${Math.floor(Math.random() * 10000)}`;
       const { item, quantity, itemId } = line;
       return this.toRecord(tenantId, saleId, {
-        item_id: String(itemId),
+        item_id: itemId != null && itemId !== '' ? String(itemId) : null,
         item_name: item.name,
         quantity,
         buying_price: item.buying_price,
@@ -310,6 +331,12 @@ class OrderDynamoRepository extends BaseDynamoRepository {
         payment_type: 'cash',
         returned_qty: 0,
         ...this._categoryFromProduct(item),
+        ...(line.lineType === 'service'
+          ? {
+              line_type: 'service',
+              booking_id: line.bookingId ? String(line.bookingId) : null,
+            }
+          : {}),
         order_number: resolvedOrderNumber,
         teller_id: user.id,
         teller_name: user.username,
@@ -344,6 +371,7 @@ class OrderDynamoRepository extends BaseDynamoRepository {
         },
       },
     ];
+    const stockReasonAt = [];
     priced.lines.forEach((line, index) => {
       transactItems.push({
         Put: {
@@ -352,6 +380,10 @@ class OrderDynamoRepository extends BaseDynamoRepository {
           ConditionExpression: 'attribute_not_exists(PK)',
         },
       });
+      if (line.lineType === 'service' || line.itemId == null) {
+        stockReasonAt[index] = null;
+        return;
+      }
       transactItems.push({
         Update: {
           TableName: tableName,
@@ -364,6 +396,7 @@ class OrderDynamoRepository extends BaseDynamoRepository {
           ExpressionAttributeValues: { ':qty': line.quantity, ':now': saleDate },
         },
       });
+      stockReasonAt[index] = transactItems.length - 1;
     });
 
     try {
@@ -380,7 +413,9 @@ class OrderDynamoRepository extends BaseDynamoRepository {
 
       // Stock changed since the pre-check: name the product that ran out. Nothing was written.
       for (let index = 0; index < priced.lines.length; index += 1) {
-        if (reasons[2 + index * 2]?.Code === 'ConditionalCheckFailed') {
+        const reasonIndex = stockReasonAt[index];
+        if (reasonIndex == null) continue;
+        if (reasons[reasonIndex]?.Code === 'ConditionalCheckFailed') {
           const fresh = await productDynamoRepository.getById(tenantId, priced.lines[index].itemId);
           throw Object.assign(
             new Error(`Insufficient stock for ${priced.lines[index].item.name}`),

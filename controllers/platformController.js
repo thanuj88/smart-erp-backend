@@ -3,6 +3,7 @@ const staffUserService = require('../services/staffUserService');
 const tokenService = require('../services/tokenService');
 const { ROLES } = require('../config/permissions');
 const { withoutCredentialFields } = require('../utils/publicUser');
+const { seedStarterSafely } = require('../services/venueStarterService');
 
 const listTenants = async (req, res) => {
   try {
@@ -26,8 +27,18 @@ const getTenant = async (req, res) => {
 
 const createTenant = async (req, res) => {
   try {
-    const { name, slug, planCode, adminUsername, adminEmail, adminPassword, adminFullName } =
-      req.body;
+    const {
+      name,
+      slug,
+      planCode,
+      adminUsername,
+      adminEmail,
+      adminPassword,
+      adminFullName,
+      businessType,
+      venueType,
+      enabledModules,
+    } = req.body;
     if (!name || !adminEmail || !adminPassword) {
       return res.status(400).json({
         error: 'name, adminEmail, and adminPassword are required',
@@ -44,7 +55,11 @@ const createTenant = async (req, res) => {
       adminEmail,
       adminPassword,
       adminFullName,
+      businessType,
+      venueType,
+      enabledModules,
     });
+    await seedStarterSafely(result.tenantId, result.businessType, result.venueType);
     const tenant = await getPlatformRepository().getTenant(result.tenantId);
     res.status(201).json({ message: 'Tenant created', tenant, ...result });
   } catch (error) {
@@ -71,6 +86,25 @@ const updateTenantStatus = async (req, res) => {
     res.json(tenant);
   } catch (error) {
     res.status(500).json({ error: 'Server error' });
+  }
+};
+
+const updateBusinessType = async (req, res) => {
+  try {
+    const tenant = await getPlatformRepository().updateBusinessType(req.params.id, {
+      businessType: req.body.businessType,
+      venueType: req.body.venueType,
+      enabledModules: req.body.enabledModules,
+      confirm: req.body.confirm === true,
+    });
+    await seedStarterSafely(tenant.id, tenant.business_type, tenant.venue_type);
+    res.json(tenant);
+  } catch (error) {
+    const status = error.status || 400;
+    res.status(status).json({
+      error: error.message || 'Server error',
+      ...(error.saleCount != null ? { saleCount: error.saleCount } : {}),
+    });
   }
 };
 
@@ -207,6 +241,7 @@ module.exports = {
   createTenant,
   assignTenantPlan,
   updateTenantStatus,
+  updateBusinessType,
   listPlans,
   createPlan,
   updatePlan,

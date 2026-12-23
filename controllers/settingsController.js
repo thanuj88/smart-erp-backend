@@ -1,4 +1,5 @@
 const tenantSettingsService = require('../services/tenantSettingsService');
+const { getPlatformRepository } = require('../repositories/factory');
 const { ROLES } = require('../config/permissions');
 
 function tenantIdFromUser(user) {
@@ -47,6 +48,7 @@ const updateSettings = async (req, res) => {
       discountLimits: req.body.discountLimits,
       refundWindowDays: req.body.refundWindowDays,
       cashRefundApprovalThreshold: req.body.cashRefundApprovalThreshold,
+      cancelGraceMinutes: req.body.cancelGraceMinutes,
     });
 
     res.json(settings);
@@ -56,4 +58,22 @@ const updateSettings = async (req, res) => {
   }
 };
 
-module.exports = { getSettings, updateSettings };
+const updateModules = async (req, res) => {
+  try {
+    const tenantId = tenantIdFromUser(req.user);
+    if (!tenantId) {
+      return res.status(400).json({ error: 'No store associated with this account' });
+    }
+    const tenant = await getPlatformRepository().setEnabledModules(tenantId, req.body.enabledModules);
+    res.json({
+      businessType: tenant.business_type,
+      enabledModules: tenant.enabled_modules,
+      modules: tenant.modules,
+    });
+  } catch (error) {
+    console.error('Update modules error:', error);
+    res.status(error.status || 500).json({ error: error.message || 'Server error' });
+  }
+};
+
+module.exports = { getSettings, updateSettings, updateModules };
