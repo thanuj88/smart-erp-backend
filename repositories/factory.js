@@ -13,6 +13,8 @@ const activityLogDynamo = require('./dynamodb/activityLogDynamoRepository');
 const resourceDynamo = require('./dynamodb/resourceDynamoRepository');
 const packageDynamo = require('./dynamodb/packageDynamoRepository');
 const bookingDynamo = require('./dynamodb/bookingDynamoRepository');
+const expenseDynamo = require('./dynamodb/expenseDynamoRepository');
+const expenseCategoryDynamo = require('./dynamodb/expenseCategoryDynamoRepository');
 
 let authRepositoryInstance;
 
@@ -35,4 +37,6 @@ module.exports = {
   getResourceRepository: () => resourceDynamo,
   getPackageRepository: () => packageDynamo,
   getBookingRepository: () => bookingDynamo,
+  getExpenseRepository: () => expenseDynamo,
+  getExpenseCategoryRepository: () => expenseCategoryDynamo,
 };

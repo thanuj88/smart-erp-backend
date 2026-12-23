@@ -1,4 +1,3 @@
-const fs = require('fs');
 const { TransactWriteCommand, GetCommand } = require('@aws-sdk/lib-dynamodb');
 const BaseDynamoRepository = require('./baseDynamoRepository');
 const ENTITY = require('../entityTypes');
@@ -13,12 +12,14 @@ const installmentSettingDynamoRepository = require('./installmentSettingDynamoRe
 const returnDynamoRepository = require('./returnDynamoRepository');
 const promotionDynamoRepository = require('./promotionDynamoRepository');
 const { resolveOrderNumber, normalizeOrderNumber } = require('../../utils/orderId');
-const { savePrivateWitnessImage, resolveWitnessImageFile } = require('../../utils/privateUpload');
+const { savePrivateWitnessImage, discardWitnessImage } = require('../../utils/privateUpload');
 const { MAX_INSTALLMENT_LINES, mergeInstallmentLines } = require('../../utils/installmentLines');
 const { priceBill, bookedUnitPrice, saleChargeFields, readChargeInput, roundMoney } = require('../../utils/salePricing');
 const { discountAuditFields } = require('../../utils/discountPolicy');
 const { authorizeSaleDiscount } = require('../../services/discountApprovalService');
 const { filterTellerSales } = require('../../utils/tellerSales');
+const expenseDynamoRepository = require('./expenseDynamoRepository');
+const { sumExpenses, applyExpensesToSummary } = require('../../utils/expenses');
 
 const RETURN_TYPES = ['cash', 'defect', 'warranty'];
 // DynamoDB deletes the marker after this. While the item still exists, a repeat key replays the sale.
@@ -463,9 +464,7 @@ class OrderDynamoRepository extends BaseDynamoRepository {
   }
 
   async _discardWitnessImage(storedPath) {
-    const full = resolveWitnessImageFile(storedPath);
-    if (!full) return;
-    await fs.promises.unlink(full).catch(() => {});
+    await discardWitnessImage(storedPath);
   }
 
   async processInstallmentSale(tenantId, user, payload) {
@@ -545,11 +544,11 @@ class OrderDynamoRepository extends BaseDynamoRepository {
       existingCustomer?.id_card_no || String(customer.idCardNo || '').trim() || null;
 
     // The customer's ID photo is stored privately, the same way as the witness photo.
-    const customerIdImagePath = customer.idImage ? savePrivateWitnessImage(customer.idImage) : null;
+    const customerIdImagePath = customer.idImage ? await savePrivateWitnessImage(customer.idImage) : null;
 
     let witnessIdImage = null;
     if (witnessInBill && witness.idImage) {
-      witnessIdImage = savePrivateWitnessImage(witness.idImage);
+      witnessIdImage = await savePrivateWitnessImage(witness.idImage);
     }
 
     const saleDate = new Date().toISOString();
@@ -710,10 +709,11 @@ class OrderDynamoRepository extends BaseDynamoRepository {
   }
 
   async _buildIncomeSummary(tenantId, dateFilter, tellerId, isAdmin = true) {
-    const [allSales, plans, payments] = await Promise.all([
+    const [allSales, plans, payments, expenses] = await Promise.all([
       this.getAll(tenantId),
       installmentPlanDynamoRepository.queryByTenant(tenantId),
       installmentPaymentDynamoRepository.getAll(tenantId),
+      isAdmin ? expenseDynamoRepository.getAll(tenantId) : Promise.resolve([]),
     ]);
 
     const matchesTeller = (sale) => isAdmin || String(sale.teller_id) === String(tellerId);
@@ -749,7 +749,7 @@ class OrderDynamoRepository extends BaseDynamoRepository {
       cashSales.reduce((sum, sale) => sum + (Number(sale.total) || 0), 0) + cashReturnTotal;
     const totalPurchase = regularSales.reduce((sum, sale) => sum + this._saleCost(sale), 0);
 
-    return {
+    const summary = {
       total_sales: cashSales.length,
       total_revenue: cashRevenue,
       total_purchase: totalPurchase,
@@ -760,6 +760,11 @@ class OrderDynamoRepository extends BaseDynamoRepository {
       installment_income: installmentIncome,
       total_actual_income: cashRevenue + downPaymentIncome + installmentIncome,
     };
+
+    // Store-wide profit is cash-sales profit after operating expenses. Teller-scoped
+    // summaries stay on that teller's sales and do not absorb shop rent or bills.
+    if (!isAdmin) return { ...summary, total_expenses: 0, gross_profit: summary.total_profit };
+    return applyExpensesToSummary(summary, sumExpenses(expenses, dateFilter));
   }
 
   async getTopProducts(tenantId, range, limit) {

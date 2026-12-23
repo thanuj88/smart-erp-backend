@@ -109,6 +109,22 @@ const requireCheckIn = (req, res, next) => {
   return res.status(403).json({ error: 'Access denied. Check-in permission required.' });
 };
 
+/** Admins, tellers, and report viewers may open the expenses list. */
+const requireExpenseAccess = (req, res, next) => {
+  if (isAdminUser(req.user) || canSellUser(req.user) || canViewReports(req.user)) {
+    return next();
+  }
+  return res.status(403).json({ error: 'Access denied. Expenses permission required.' });
+};
+
+/** Admins and tellers record rent, electricity, and miscellaneous expenses. */
+const requireExpenseWrite = (req, res, next) => {
+  if (isAdminUser(req.user) || canSellUser(req.user)) {
+    return next();
+  }
+  return res.status(403).json({ error: 'Access denied. Only admins and tellers can record expenses.' });
+};
+
 const requireTenantAdmin = (req, res, next) => {
   if (!userHasAnyPermission(req.user?.permissions, [PERMISSIONS.USERS_MANAGE, PERMISSIONS.PLATFORM_MANAGE])) {
     return res.status(403).json({ error: 'Access denied. User management permission required.' });
@@ -122,6 +138,8 @@ module.exports = {
   requireInventoryManage,
   requireTeller,
   requireCheckIn,
+  requireExpenseAccess,
+  requireExpenseWrite,
   requireTenantAdmin,
   requireReportsAccess,
   isAdminUser,
