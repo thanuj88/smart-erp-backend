@@ -628,7 +628,7 @@ class AuthDynamoRepository {
     return (
       !u.deleted_at &&
       this._matchesIdentity(u, identifier) &&
-      u.role === ROLES.TELLER &&
+      (u.role === ROLES.TELLER || u.role === ROLES.TENANT_ADMIN) &&
       (u.is_active === 1 || u.is_active === true) &&
       u.email_verified_at &&
       u.pin_hash &&

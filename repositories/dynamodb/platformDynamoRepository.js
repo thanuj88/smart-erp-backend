@@ -227,7 +227,16 @@ class PlatformDynamoRepository {
     };
   }
 
-  async createTenant({ name, slug, planCode, adminUsername, adminEmail, adminPassword, adminFullName }) {
+  async createTenant({
+    name,
+    slug,
+    planCode,
+    adminUsername,
+    adminEmail,
+    adminPassword,
+    adminFullName,
+    adminPinHash,
+  }) {
     const ownerEmail = normalizeEmail(adminEmail);
     if (!ownerEmail) throw new Error('Admin email is required');
     const existingEmail = await authDynamo.findUserByUsernameOrEmail(ownerEmail);
@@ -311,6 +320,7 @@ class PlatformDynamoRepository {
       role: ROLES.TENANT_ADMIN,
       is_active: 1,
       email_verified_at: now,
+      pin_hash: adminPinHash || null,
     });
     await authDynamo._putLookup('USERNAME', ownerUsername, tenantId, userId);
     await authDynamo._putLookup('EMAIL', ownerEmail, tenantId, userId);

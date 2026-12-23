@@ -10,6 +10,7 @@ const { verifyCaptcha } = require('../utils/captcha');
 const mailer = require('../services/mailer');
 const { loginChallengeFailure, needsCaptcha, isMobileClient } = require('../utils/loginChallenge');
 const { phoneValidationMessage, toE164, getCountry } = require('../utils/phone');
+const { pinProblem } = require('../utils/pin');
 
 function clientMeta(req) {
   return {
@@ -33,6 +34,10 @@ async function formatUserResponse(user, trialEndsAt) {
     tenantSettings = await tenantSettingsService.getForTenant(user.tenant_id);
     currency = tenantSettings.currency;
   }
+  const credentialSource =
+    user.pin_hash !== undefined
+      ? user
+      : await getAuthRepository().findUserWithPassword(user.id, user.tenant_id);
   return {
     id: user.id,
     username: user.username,
@@ -46,6 +51,7 @@ async function formatUserResponse(user, trialEndsAt) {
     trialEndsAt: trialEndsAt || null,
     currency,
     tenantSettings,
+    hasPin: Boolean(credentialSource?.pin_hash),
   };
 }
 
@@ -487,6 +493,33 @@ const resetPassword = async (req, res) => {
   }
 };
 
+const setPin = async (req, res) => {
+  try {
+    const problem = pinProblem(req.body?.pin);
+    if (problem) {
+      return res.status(400).json({ error: problem });
+    }
+
+    const user = await getAuthRepository().findUserWithPassword(req.user.id, req.user.tenantId);
+    if (!user) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    const role = normalizeRole(user.role);
+    if (role !== ROLES.TENANT_ADMIN) {
+      return res.status(403).json({ error: 'Only a store admin can add the tenant PIN' });
+    }
+    if (user.pin_hash) {
+      return res.status(409).json({ error: 'A PIN is already set' });
+    }
+
+    await getAuthRepository().setUserPin(user.id, await tokenService.hashPin(req.body.pin));
+    res.json({ hasPin: true });
+  } catch (error) {
+    console.error('Set PIN error:', error);
+    res.status(500).json({ error: 'Server error' });
+  }
+};
+
 const getProfile = async (req, res) => {
   try {
     const user = await getAuthRepository().findUserById(req.user.id, req.user.tenantId);
@@ -598,6 +631,7 @@ module.exports = {
   forgotPassword,
   resetPassword,
   getProfile,
+  setPin,
   changePassword,
   listSessions,
   revokeSession,
