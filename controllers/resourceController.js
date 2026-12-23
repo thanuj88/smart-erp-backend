@@ -15,7 +15,7 @@ function hasOpenBooking(bookings, resourceId) {
   return bookings.some(
     (booking) =>
       String(booking.resource_id) === String(resourceId) &&
-      (booking.status === 'reserved' || booking.status === 'checked_in')
+      (booking.status === 'pending' || booking.status === 'reserved' || booking.status === 'checked_in')
   );
 }
 

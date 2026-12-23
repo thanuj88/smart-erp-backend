@@ -7,6 +7,7 @@ const {
   normalizeStoredVenue,
   starterFor,
   defaultBookingMode,
+  isEventVenue,
   VENUE_KEYS,
 } = require('../config/venueTypes');
 const { tenantModuleView } = require('../config/businessTypes');
@@ -47,6 +48,10 @@ test('the venue profile carries wording and the default booking mode', () => {
   assert.equal(defaultBookingMode('play_area'), 'shared');
   assert.equal(defaultBookingMode('gaming'), 'exclusive');
   assert.equal(defaultBookingMode(null), 'exclusive');
+  assert.equal(isEventVenue('play_area'), true);
+  assert.equal(isEventVenue('party_venue'), true);
+  assert.equal(isEventVenue('sports_courts'), false);
+  assert.equal(isEventVenue('gaming'), false);
 });
 
 test('stored venue types are normalised and unknown values read as none', () => {

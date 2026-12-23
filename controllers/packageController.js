@@ -41,6 +41,15 @@ function readPackage(body, existing) {
     throw Object.assign(new Error('Choose at least one resource'), { status: 400 });
   }
   const active = body.is_active ?? body.isActive;
+  const advancePercent = whole(
+    body.advance_percent ?? body.advancePercent,
+    'advance_percent',
+    0,
+    existing?.advance_percent ?? 25
+  );
+  if (advancePercent > 100) {
+    throw Object.assign(new Error('advance_percent must be 100 or less'), { status: 400 });
+  }
   return {
     name,
     base_minutes: whole(body.base_minutes ?? body.baseMinutes, 'base_minutes', 1, existing?.base_minutes),
@@ -63,6 +72,7 @@ function readPackage(body, existing) {
     book_whole: body.book_whole != null || body.bookWhole != null
       ? Boolean(body.book_whole ?? body.bookWhole)
       : existing?.book_whole === true,
+    advance_percent: advancePercent,
     questions: readQuestions(body.questions, existing?.questions),
     is_active: active == null ? existing?.is_active !== false : Boolean(active),
     starter: false,
@@ -106,7 +116,7 @@ exports.remove = async (req, res) => {
     const used = bookings.some(
       (booking) =>
         String(booking.package_id) === String(existing.id) &&
-        (booking.status === 'reserved' || booking.status === 'checked_in')
+        (booking.status === 'pending' || booking.status === 'reserved' || booking.status === 'checked_in')
     );
     if (used) return res.status(400).json({ error: 'This package is on an open booking' });
     await packageRepository.delete(tenantId, req.params.id);

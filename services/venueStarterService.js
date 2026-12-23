@@ -42,6 +42,7 @@ async function seedStarter(tenantId, venueType) {
       included_people: pkg.included_people ?? 1,
       price_per_extra_person: 0,
       resource_ids: pkg.resources.map((index) => String(created[index].id)),
+      advance_percent: 25,
       is_active: true,
       starter: true,
     });

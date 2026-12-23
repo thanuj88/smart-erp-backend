@@ -140,6 +140,11 @@ function defaultBookingMode(type) {
   return key ? VENUE_TYPES[key].resourceMode : 'exclusive';
 }
 
+function isEventVenue(type) {
+  const key = normalizeStoredVenue(type);
+  return key === 'play_area' || key === 'party_venue';
+}
+
 module.exports = {
   BOOKING_MODES,
   CHECKLIST,
@@ -152,4 +157,5 @@ module.exports = {
   venueCatalogue,
   starterFor,
   defaultBookingMode,
+  isEventVenue,
 };

@@ -5,6 +5,7 @@ const productRepository = require('../repositories/dynamodb/productDynamoReposit
 const customerRepository = require('../repositories/dynamodb/customerDynamoRepository');
 const { getOrderRepository, getAuthRepository } = require('../repositories/factory');
 const { resolveModules } = require('../config/businessTypes');
+const { isEventVenue } = require('../config/venueTypes');
 const { priceSession } = require('../utils/sessionPricing');
 const { applyPackageRates } = require('../utils/salePricing');
 const promotionService = require('./promotionService');
@@ -22,9 +23,11 @@ const { holdUntil, randomCheckinCode, allCheckinCodes, isHeld } = require('../ut
 const { matchApprover, PIN_REJECTED, DEFAULT_DISCOUNT_LIMITS } = require('../utils/discountPolicy');
 const tenantSettingsService = require('./tenantSettingsService');
 const { cancelChargeRequired } = require('../utils/cancelGrace');
+const customerService = require('./customerService');
 const bcrypt = require('bcryptjs');
 
-const OPEN_STATUSES = new Set(['reserved', 'checked_in']);
+const OPEN_STATUSES = new Set(['pending', 'reserved', 'checked_in']);
+const WAITING_STATUSES = new Set(['pending', 'reserved']);
 const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9_-]{8,128}$/;
 
 function bad(message, status = 400, extra) {
@@ -41,6 +44,22 @@ function asWhole(value, label, min) {
   const number = Number(value);
   if (!Number.isInteger(number) || number < min) throw bad(`${label} must be at least ${min}`);
   return number;
+}
+
+function requiredAdvance(price, percent) {
+  const cents = Math.round((Number(price) || 0) * 100);
+  const share = Number(percent);
+  if (cents <= 0 || !Number.isFinite(share) || share <= 0) return 0;
+  return Math.ceil((cents * share) / 100) / 100;
+}
+
+function advancePercentOf(pkg) {
+  const value = Number(pkg?.advance_percent);
+  return Number.isFinite(value) && value >= 0 ? value : 25;
+}
+
+function textField(value, max) {
+  return String(value || '').trim().slice(0, max);
 }
 
 function manualCount(booking) {
@@ -155,7 +174,8 @@ async function loadSetup(tenantId) {
 
 function activeResource(resources, id, { allowInactive = false } = {}) {
   const resource = resources.find((item) => String(item.id) === String(id));
-  if (!resource || (!allowInactive && resource.is_active === false)) throw bad('Resource not found', 404);
+  if (!resource) throw bad('Resource not found', 404);
+  if (!allowInactive && resource.is_active === false) throw bad('This resource is inactive', 400);
   return resource;
 }
 
@@ -241,6 +261,42 @@ async function customerFields(tenantId, customerId) {
     customer_name: customer.name || null,
     customer_phone: customer.phone || null,
   };
+}
+
+async function customerFromInput(tenantId, input) {
+  const customer = await customerFields(tenantId, input.customerId ?? input.customer_id);
+  const guestName = textField(input.customerName || input.customer_name, 80);
+  const guestPhone = textField(input.customerPhone || input.customer_phone || input.phone, 30);
+  if (!customer.customer_id && guestPhone) {
+    const found = await customerService.lookupByPhone(tenantId, guestPhone);
+    if (found) {
+      customer.customer_id = String(found.id);
+      customer.customer_name = found.name || guestName || null;
+      customer.customer_phone = found.phone || guestPhone;
+    }
+  }
+  if (!customer.customer_id && guestName) customer.customer_name = guestName;
+  if (!customer.customer_phone && guestPhone) customer.customer_phone = guestPhone;
+  if (guestName && !customer.customer_name) customer.customer_name = guestName;
+  return customer;
+}
+
+async function assertEventGap(tenantId, resourceId, startsAt, endsAt, exceptId = null) {
+  const start = Date.parse(startsAt);
+  const end = Date.parse(endsAt);
+  const gap = 60 * 60 * 1000;
+  const rows = await bookingRepository.list(tenantId);
+  const clash = rows.find((booking) => {
+    if (exceptId && String(booking.id) === String(exceptId)) return false;
+    if (!OPEN_STATUSES.has(booking.status)) return false;
+    if (String(booking.resource_id) !== String(resourceId)) return false;
+    if (!(booking.book_whole || booking.exclusive)) return false;
+    const otherStart = Date.parse(booking.starts_at);
+    const otherEnd = Date.parse(booking.planned_ends_at);
+    return otherStart < end + gap && otherEnd > start - gap;
+  });
+  if (!clash) return;
+  throw bad(`Leave 1 hour between events. ${clash.child_name || clash.customer_name || 'Another event'} is already booked then.`);
 }
 
 function overlapsDate(booking, date) {
@@ -330,18 +386,34 @@ async function assignCheckinCode(tenantId, bookingId, now = new Date()) {
 async function createBooking(tenantId, input, now = new Date()) {
   const setup = await loadSetup(tenantId);
   const walkIn = input.walkIn === true || input.walk_in === true;
-  const resource = activeResource(setup.resources, input.resourceId || input.resource_id, { allowInactive: walkIn });
+  const eventBooking = input.eventBooking === true || input.event_booking === true;
   const pkg = activePackage(setup.packages, input.packageId || input.package_id);
-  const linked = pkg.resource_ids || [];
-  if (linked.length && !linked.map(String).includes(String(resource.id))) {
+  const linked = (pkg.resource_ids || []).map(String);
+  const requestedResource = input.resourceId || input.resource_id || linked[0] || '';
+  const resource = activeResource(setup.resources, requestedResource, { allowInactive: walkIn });
+  if (linked.length && !linked.includes(String(resource.id))) {
     throw bad('This package is not sold on that resource');
   }
 
-  const people = asWhole(input.people ?? pkg.included_people ?? 1, 'people', 1);
+  const childCount = input.childCount ?? input.child_count;
+  const adultCount = input.adultCount ?? input.adult_count;
+  const countedPeople = childCount != null || adultCount != null
+    ? (Number(childCount) || 0) + (Number(adultCount) || 0)
+    : null;
+  const people = asWhole(countedPeople ?? input.people ?? pkg.included_people ?? 1, 'people', 1);
   const capacity = Number(resource.capacity) || people;
   if (people > capacity) {
     throw bad('This resource cannot take that many people');
   }
+  const venueType = eventBooking
+    ? (await getAuthRepository().getTenantMeta(tenantId))?.venue_type
+    : null;
+  const eventVenue = eventBooking && isEventVenue(venueType);
+  if (eventVenue && childCount != null) {
+    asWhole(childCount, 'Children', 0);
+    if (Number(childCount) > 20) throw bad('Children must be a whole number from 0 to 20');
+  }
+  if (eventVenue && adultCount != null) asWhole(adultCount, 'Adults', 0);
 
   const startsAt = input.startsAt || input.starts_at;
   if (!startsAt) throw bad('starts_at is required');
@@ -351,7 +423,8 @@ async function createBooking(tenantId, input, now = new Date()) {
   const plannedEndsAt = addMinutes(startsAt, pkg.base_minutes);
   const slotMinutes = setup.slotMinutes;
   const bookingMode = resource.booking_mode === 'shared' ? 'shared' : 'exclusive';
-  const bookWhole = pkg.book_whole === true;
+  const exclusive = input.exclusive != null ? Boolean(input.exclusive) : pkg.book_whole === true;
+  const bookWhole = pkg.book_whole === true || exclusive;
   const slotPeople = bookWhole && bookingMode === 'shared' ? capacity : people;
   const keys = lockKeys(
     { resource_id: resource.id, slot_minutes: slotMinutes, booking_mode: bookingMode },
@@ -360,9 +433,43 @@ async function createBooking(tenantId, input, now = new Date()) {
   );
   if (!keys.length) throw bad('The package does not cover a bookable time');
 
-  const customer = await customerFields(tenantId, input.customerId ?? input.customer_id);
-  const guestName = String(input.customerName || input.customer_name || '').trim().slice(0, 80);
-  if (!customer.customer_id && guestName) customer.customer_name = guestName;
+  const customer = await customerFromInput(tenantId, input);
+  const childName = textField(input.childName || input.child_name, 80);
+  const agreedPrice = asMoney(
+    input.agreedPrice ?? input.agreed_price ?? pkg.base_price ?? 0,
+    'Total agreed price'
+  );
+  const advancePaid = asMoney(
+    input.advancePaid ?? input.advance_paid ?? input.deposit ?? 0,
+    'Advance paid'
+  );
+  if (advancePaid > agreedPrice && agreedPrice > 0) throw bad('The advance is more than the agreed price');
+  const advanceMethod = input.advanceMethod || input.advance_method || '';
+  if (advancePaid > 0 && advanceMethod && advanceMethod !== 'cash' && advanceMethod !== 'card') {
+    throw bad('Choose cash or card for the advance');
+  }
+  if (eventBooking && advancePaid > 0 && advanceMethod !== 'cash' && advanceMethod !== 'card') {
+    throw bad('Choose cash or card for the advance');
+  }
+
+  const requestedStatus = String(input.status || '').toLowerCase();
+  const confirm = requestedStatus === 'confirmed' || requestedStatus === 'reserved';
+  const pending = requestedStatus === 'pending';
+  const status = walkIn ? 'checked_in' : pending ? 'pending' : 'reserved';
+  const share = advancePercentOf(pkg);
+  if (eventBooking) {
+    if (!customer.customer_name) throw bad(eventVenue ? 'Parent / customer is required' : 'Customer is required');
+    if (!customer.customer_phone) throw bad('Phone is required');
+    if (eventVenue && !childName) throw bad('Birthday child / event is required');
+    if (confirm && advancePaid < requiredAdvance(agreedPrice || pkg.base_price, share)) {
+      throw bad(`The advance must be at least ${share}% of the package price`);
+    }
+  }
+
+  if (!walkIn && eventVenue) {
+    await assertEventGap(tenantId, resource.id, startsAt, plannedEndsAt);
+  }
+
   const answers = readAnswers(pkg.questions, input.answers);
   const id = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
   const nowIso = now.toISOString();
@@ -372,16 +479,24 @@ async function createBooking(tenantId, input, now = new Date()) {
     package_id: String(pkg.id),
     package_name: pkg.name,
     ...customer,
+    child_name: childName || null,
+    child_count: childCount != null && childCount !== '' ? Number(childCount) : null,
+    adult_count: adultCount != null && adultCount !== '' ? Number(adultCount) : null,
     starts_at: startsAt,
     planned_ends_at: plannedEndsAt,
     service_date: parseWall(startsAt).date,
     people,
     slot_people: slotPeople,
     book_whole: bookWhole,
+    exclusive,
     booking_mode: bookingMode,
     capacity,
-    status: walkIn ? 'checked_in' : 'reserved',
-    deposit: input.deposit != null && input.deposit !== '' ? asMoney(input.deposit, 'deposit') : 0,
+    status,
+    deposit: advancePaid,
+    advance_paid: advancePaid,
+    advance_method: advancePaid > 0 ? (advanceMethod || 'cash') : '',
+    agreed_price: agreedPrice,
+    advance_percent: share,
     notes: input.notes ? String(input.notes).slice(0, 500) : null,
     answers,
     checked_in_at: walkIn ? startsAt : null,
@@ -425,7 +540,7 @@ async function requireOpen(tenantId, id) {
 
 async function checkIn(tenantId, id, input, now = new Date()) {
   const booking = await requireOpen(tenantId, id);
-  if (booking.status !== 'reserved') throw bad('Only a reserved booking can be checked in');
+  if (!WAITING_STATUSES.has(booking.status)) throw bad('Only a reserved booking can be checked in');
   const at = input?.startsAt || input?.starts_at;
   if (!at) throw bad('starts_at is required');
   parseWall(at);
@@ -539,7 +654,7 @@ async function cancelBooking(tenantId, id, options = {}, now = new Date()) {
       replayed: true,
     };
   }
-  if (!['reserved', 'checked_in'].includes(booking.status)) {
+  if (!['pending', 'reserved', 'checked_in'].includes(booking.status)) {
     throw bad(`Cannot mark a ${booking.status} booking as cancelled`);
   }
 
@@ -694,6 +809,6 @@ module.exports = {
   saveAddOns,
   removeAutoExtension,
   cancelBooking,
-  markNoShow: (tenantId, id, now) => setStatus(tenantId, id, 'no_show', ['reserved'], now),
+  markNoShow: (tenantId, id, now) => setStatus(tenantId, id, 'no_show', ['pending', 'reserved'], now),
   checkout,
 };
