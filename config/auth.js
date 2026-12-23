@@ -1,4 +1,4 @@
-require('dotenv').config();
+require('./loadEnv').loadEnv();
 
 /**
  * Dev shortcuts must be opt-in and local.

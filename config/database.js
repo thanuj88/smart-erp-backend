@@ -1,4 +1,4 @@
-require('dotenv').config();
+require('./loadEnv').loadEnv();
 const { Pool } = require('pg');
 
 const pool = new Pool({
