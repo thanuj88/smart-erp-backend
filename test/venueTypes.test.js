@@ -8,6 +8,7 @@ const {
   starterFor,
   defaultBookingMode,
   isEventVenue,
+  usesBookingAdvance,
   VENUE_KEYS,
 } = require('../config/venueTypes');
 const { tenantModuleView } = require('../config/businessTypes');
@@ -52,6 +53,11 @@ test('the venue profile carries wording and the default booking mode', () => {
   assert.equal(isEventVenue('party_venue'), true);
   assert.equal(isEventVenue('sports_courts'), false);
   assert.equal(isEventVenue('gaming'), false);
+  assert.equal(usesBookingAdvance('play_area'), false);
+  assert.equal(usesBookingAdvance('sports_courts'), false);
+  assert.equal(usesBookingAdvance('party_venue'), true);
+  assert.equal(usesBookingAdvance('gaming'), true);
+  assert.equal(usesBookingAdvance(null), false);
 });
 
 test('stored venue types are normalised and unknown values read as none', () => {

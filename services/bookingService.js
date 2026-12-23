@@ -5,7 +5,7 @@ const productRepository = require('../repositories/dynamodb/productDynamoReposit
 const customerRepository = require('../repositories/dynamodb/customerDynamoRepository');
 const { getOrderRepository, getAuthRepository } = require('../repositories/factory');
 const { resolveModules } = require('../config/businessTypes');
-const { isEventVenue } = require('../config/venueTypes');
+const { isEventVenue, usesBookingAdvance } = require('../config/venueTypes');
 const { priceSession } = require('../utils/sessionPricing');
 const { applyPackageRates } = require('../utils/salePricing');
 const promotionService = require('./promotionService');
@@ -299,6 +299,57 @@ async function assertEventGap(tenantId, resourceId, startsAt, endsAt, exceptId =
   throw bad(`Leave 1 hour between events. ${clash.child_name || clash.customer_name || 'Another event'} is already booked then.`);
 }
 
+function bookingHoldsWindow(booking, from, to, now, holdLate = true) {
+  if (!OPEN_STATUSES.has(booking.status)) return false;
+  const start = Date.parse(
+    booking.status === 'checked_in'
+      ? (booking.checked_in_at || booking.starts_at)
+      : booking.starts_at
+  );
+  const end = Date.parse(booking.planned_ends_at);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return false;
+  if (start < to && end > from) return true;
+  return holdLate && WAITING_STATUSES.has(booking.status) && start <= now && from <= now && to > now;
+}
+
+function heldPeople(booking, resource) {
+  const capacity = Number(resource.capacity) || Number(booking.capacity) || 0;
+  const exclusive = resource.booking_mode !== 'shared' || booking.book_whole || booking.exclusive;
+  if (exclusive) return capacity || Number(booking.slot_people) || Number(booking.people) || 0;
+  return Number(booking.slot_people ?? booking.people) || 0;
+}
+
+const CLOSED_STATUSES = new Set(['completed', 'cancelled', 'no_show']);
+
+async function releaseClosedSlots(tenantId) {
+  const rows = await bookingRepository.list(tenantId);
+  for (const booking of rows) {
+    if (!CLOSED_STATUSES.has(booking.status)) continue;
+    if (!(booking.slot_sks || []).length) continue;
+    await bookingRepository.replaceSlots(tenantId, booking, {}, []);
+  }
+}
+
+async function assertWindowCapacity(tenantId, resource, startsAt, endsAt, slotPeople, now, holdLate = true) {
+  const from = Date.parse(startsAt);
+  const to = Date.parse(endsAt);
+  const nowMs = now.getTime();
+  const holding = (await bookingRepository.list(tenantId)).filter((booking) => (
+    String(booking.resource_id) === String(resource.id) && bookingHoldsWindow(booking, from, to, nowMs, holdLate)
+  ));
+  const capacity = Number(resource.capacity) || slotPeople;
+  if (resource.booking_mode !== 'shared') {
+    if (holding.length) throw bad('That time is already booked', 409);
+    return;
+  }
+  const used = holding.reduce((sum, booking) => sum + heldPeople(booking, resource), 0);
+  const left = Math.max(0, capacity - used);
+  if (slotPeople > left) {
+    const places = left === 1 ? '1 place is left' : `${left} places are left`;
+    throw bad(`That time is full. ${places}.`, 409, { available: left, capacity });
+  }
+}
+
 function overlapsDate(booking, date) {
   if (!date) return true;
   if (booking.service_date === date) return true;
@@ -409,6 +460,7 @@ async function createBooking(tenantId, input, now = new Date()) {
     ? (await getAuthRepository().getTenantMeta(tenantId))?.venue_type
     : null;
   const eventVenue = eventBooking && isEventVenue(venueType);
+  const takeAdvance = eventBooking && usesBookingAdvance(venueType);
   if (eventVenue && childCount != null) {
     asWhole(childCount, 'Children', 0);
     if (Number(childCount) > 20) throw bad('Children must be a whole number from 0 to 20');
@@ -432,6 +484,8 @@ async function createBooking(tenantId, input, now = new Date()) {
     plannedEndsAt
   );
   if (!keys.length) throw bad('The package does not cover a bookable time');
+  await releaseClosedSlots(tenantId);
+  await assertWindowCapacity(tenantId, resource, startsAt, plannedEndsAt, slotPeople, now, walkIn);
 
   const customer = await customerFromInput(tenantId, input);
   const childName = textField(input.childName || input.child_name, 80);
@@ -439,16 +493,15 @@ async function createBooking(tenantId, input, now = new Date()) {
     input.agreedPrice ?? input.agreed_price ?? pkg.base_price ?? 0,
     'Total agreed price'
   );
-  const advancePaid = asMoney(
-    input.advancePaid ?? input.advance_paid ?? input.deposit ?? 0,
-    'Advance paid'
-  );
+  const advancePaid = takeAdvance
+    ? asMoney(input.advancePaid ?? input.advance_paid ?? input.deposit ?? 0, 'Advance paid')
+    : 0;
   if (advancePaid > agreedPrice && agreedPrice > 0) throw bad('The advance is more than the agreed price');
-  const advanceMethod = input.advanceMethod || input.advance_method || '';
+  const advanceMethod = takeAdvance ? (input.advanceMethod || input.advance_method || '') : '';
   if (advancePaid > 0 && advanceMethod && advanceMethod !== 'cash' && advanceMethod !== 'card') {
     throw bad('Choose cash or card for the advance');
   }
-  if (eventBooking && advancePaid > 0 && advanceMethod !== 'cash' && advanceMethod !== 'card') {
+  if (takeAdvance && advancePaid > 0 && advanceMethod !== 'cash' && advanceMethod !== 'card') {
     throw bad('Choose cash or card for the advance');
   }
 
@@ -456,12 +509,12 @@ async function createBooking(tenantId, input, now = new Date()) {
   const confirm = requestedStatus === 'confirmed' || requestedStatus === 'reserved';
   const pending = requestedStatus === 'pending';
   const status = walkIn ? 'checked_in' : pending ? 'pending' : 'reserved';
-  const share = advancePercentOf(pkg);
+  const share = takeAdvance ? advancePercentOf(pkg) : 0;
   if (eventBooking) {
     if (!customer.customer_name) throw bad(eventVenue ? 'Parent / customer is required' : 'Customer is required');
     if (!customer.customer_phone) throw bad('Phone is required');
     if (eventVenue && !childName) throw bad('Birthday child / event is required');
-    if (confirm && advancePaid < requiredAdvance(agreedPrice || pkg.base_price, share)) {
+    if (takeAdvance && confirm && advancePaid < requiredAdvance(agreedPrice || pkg.base_price, share)) {
       throw bad(`The advance must be at least ${share}% of the package price`);
     }
   }
@@ -544,6 +597,7 @@ async function checkIn(tenantId, id, input, now = new Date()) {
   const at = input?.startsAt || input?.starts_at;
   if (!at) throw bad('starts_at is required');
   parseWall(at);
+  await releaseClosedSlots(tenantId);
   const plannedEndsAt = addMinutes(at, booking.base_minutes + manualCount(booking) * booking.extension_minutes);
   const keys = lockKeys(booking, at, plannedEndsAt);
   const assigned = booking.checkin_code
@@ -781,14 +835,12 @@ async function checkout(tenantId, user, id, input, now = new Date()) {
     managerPin: input.managerPin,
   });
 
-  const from = booking.checked_in_at || booking.starts_at;
-  const used = lockKeys(booking, from, at);
   const completed = await bookingRepository.replaceSlots(tenantId, booking, {
     status: 'completed',
     checked_out_at: at,
     order_number: sale.order_number,
     extensions: booking.extensions || [],
-  }, used);
+  }, []);
   return {
     booking: await decorateBooking(tenantId, completed, now),
     order_number: sale.order_number,
@@ -805,6 +857,7 @@ module.exports = {
   getBooking,
   createBooking,
   checkIn,
+  releaseClosedSlots,
   extendBooking,
   saveAddOns,
   removeAutoExtension,

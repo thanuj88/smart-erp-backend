@@ -1,6 +1,6 @@
 const resourceRepository = require('../repositories/dynamodb/resourceDynamoRepository');
 const packageRepository = require('../repositories/dynamodb/packageDynamoRepository');
-const { starterFor, defaultBookingMode } = require('../config/venueTypes');
+const { starterFor, defaultBookingMode, usesBookingAdvance } = require('../config/venueTypes');
 const { defaultOpeningHours } = require('../utils/bookingSlots');
 
 /**
@@ -42,7 +42,7 @@ async function seedStarter(tenantId, venueType) {
       included_people: pkg.included_people ?? 1,
       price_per_extra_person: 0,
       resource_ids: pkg.resources.map((index) => String(created[index].id)),
-      advance_percent: 25,
+      advance_percent: usesBookingAdvance(venueType) ? 25 : 0,
       is_active: true,
       starter: true,
     });

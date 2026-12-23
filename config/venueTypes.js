@@ -145,6 +145,12 @@ function isEventVenue(type) {
   return key === 'play_area' || key === 'party_venue';
 }
 
+/** Party rooms and gaming lanes can take a booking deposit. Play areas and sports courts do not. */
+function usesBookingAdvance(type) {
+  const key = normalizeStoredVenue(type);
+  return key === 'party_venue' || key === 'gaming';
+}
+
 module.exports = {
   BOOKING_MODES,
   CHECKLIST,
@@ -158,4 +164,5 @@ module.exports = {
   starterFor,
   defaultBookingMode,
   isEventVenue,
+  usesBookingAdvance,
 };

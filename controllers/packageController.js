@@ -2,6 +2,8 @@ const packageRepository = require('../repositories/dynamodb/packageDynamoReposit
 const bookingRepository = require('../repositories/dynamodb/bookingDynamoRepository');
 const { resolveTenantId } = require('../utils/tenant');
 const { readQuestions } = require('../utils/packageQuestions');
+const { getAuthRepository } = require('../repositories/factory');
+const { usesBookingAdvance } = require('../config/venueTypes');
 
 function fail(res, error) {
   const status = error.status || 500;
@@ -79,6 +81,13 @@ function readPackage(body, existing) {
   };
 }
 
+async function packageForTenant(tenantId, body, existing) {
+  const data = readPackage(body, existing);
+  const meta = await getAuthRepository().getTenantMeta(tenantId);
+  if (!usesBookingAdvance(meta?.venue_type)) data.advance_percent = 0;
+  return data;
+}
+
 exports.list = async (req, res) => {
   try {
     res.json(await packageRepository.getAll(resolveTenantId(req)));
@@ -89,7 +98,8 @@ exports.list = async (req, res) => {
 
 exports.create = async (req, res) => {
   try {
-    const created = await packageRepository.create(resolveTenantId(req), readPackage(req.body));
+    const tenantId = resolveTenantId(req);
+    const created = await packageRepository.create(tenantId, await packageForTenant(tenantId, req.body));
     res.status(201).json(created);
   } catch (error) {
     fail(res, error);
@@ -101,7 +111,7 @@ exports.update = async (req, res) => {
     const tenantId = resolveTenantId(req);
     const existing = await packageRepository.getById(tenantId, req.params.id);
     if (!existing) return res.status(404).json({ error: 'Package not found' });
-    res.json(await packageRepository.update(tenantId, req.params.id, readPackage(req.body, existing)));
+    res.json(await packageRepository.update(tenantId, req.params.id, await packageForTenant(tenantId, req.body, existing)));
   } catch (error) {
     fail(res, error);
   }

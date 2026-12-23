@@ -41,6 +41,7 @@ beforeEach(() => {
     { id: 'r1', name: 'Court 1', capacity: 4, booking_mode: 'exclusive', opening_hours: OPEN_ALL_DAY, is_active: true },
   ]);
   mock.method(promotionService, 'getActive', async () => []);
+  mock.method(bookingRepository, 'list', async () => []);
   mock.method(packageRepository, 'getAll', async () => [
     {
       id: 'p1',

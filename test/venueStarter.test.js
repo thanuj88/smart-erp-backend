@@ -33,6 +33,7 @@ test('a play area gets a shared hall, an exclusive party room and packages linke
   assert.deepEqual(packages[1].resource_ids, ['r2']);
   assert.ok(resources.every((row) => row.starter === true));
   assert.ok(packages.every((row) => row.starter === true && row.base_price === 0));
+  assert.ok(packages.every((row) => row.advance_percent === 0));
 });
 
 test('sports courts are booked whole', async () => {
@@ -40,6 +41,7 @@ test('sports courts are booked whole', async () => {
   assert.deepEqual(resources.map((row) => row.name), ['Court 1', 'Court 2']);
   assert.ok(resources.every((row) => row.booking_mode === 'exclusive'));
   assert.deepEqual(packages[0].resource_ids, ['r1', 'r2']);
+  assert.equal(packages[0].advance_percent, 0);
 });
 
 test('a shop that already has resources is left alone', async () => {

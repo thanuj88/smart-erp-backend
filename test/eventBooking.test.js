@@ -68,7 +68,7 @@ beforeEach(() => {
   mock.method(bookingRepository, 'createWithSlots', async (_tenant, id, data) => ({ ...data, id }));
   mock.method(getAuthRepository(), 'getTenantMeta', async () => ({
     business_type: 'booking',
-    venue_type: 'play_area',
+    venue_type: 'party_venue',
   }));
 });
 
@@ -152,4 +152,35 @@ test('a sports booking does not ask for a birthday child and can follow straight
   assert.equal(booking.child_name, null);
   assert.equal(booking.people, 4);
   assert.equal(booking.starts_at, '2026-12-23T12:00:00+02:00');
+});
+
+test('a play area or sports booking can be confirmed without an advance', async () => {
+  mock.method(getAuthRepository(), 'getTenantMeta', async () => ({
+    business_type: 'booking',
+    venue_type: 'play_area',
+  }));
+  const play = await bookingService.createBooking(TENANT, eventInput({
+    status: 'confirmed',
+    advance_paid: 0,
+    advance_method: '',
+  }));
+  assert.equal(play.status, 'reserved');
+  assert.equal(play.advance_paid, 0);
+  assert.equal(play.advance_percent, 0);
+
+  mock.method(getAuthRepository(), 'getTenantMeta', async () => ({
+    business_type: 'booking',
+    venue_type: 'sports_courts',
+  }));
+  const sports = await bookingService.createBooking(TENANT, eventInput({
+    child_name: '',
+    child_count: undefined,
+    adult_count: undefined,
+    people: 4,
+    status: 'confirmed',
+    advance_paid: 2500,
+    starts_at: '2026-12-23T14:00:00+02:00',
+  }));
+  assert.equal(sports.status, 'reserved');
+  assert.equal(sports.advance_paid, 0);
 });
