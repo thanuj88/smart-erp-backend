@@ -55,8 +55,8 @@ test('the venue profile carries wording and the default booking mode', () => {
   assert.equal(isEventVenue('gaming'), false);
   assert.equal(usesBookingAdvance('play_area'), false);
   assert.equal(usesBookingAdvance('sports_courts'), false);
-  assert.equal(usesBookingAdvance('party_venue'), true);
-  assert.equal(usesBookingAdvance('gaming'), true);
+  assert.equal(usesBookingAdvance('party_venue'), false);
+  assert.equal(usesBookingAdvance('gaming'), false);
   assert.equal(usesBookingAdvance(null), false);
 });
 

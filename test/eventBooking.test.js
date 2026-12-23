@@ -72,28 +72,25 @@ beforeEach(() => {
   }));
 });
 
-test('an event booking stores the parent, child, advance and pending status', async () => {
+test('an event booking stores the parent, child and pending status without a down payment', async () => {
   const booking = await bookingService.createBooking(TENANT, eventInput());
   assert.equal(booking.customer_name, 'Nimali');
   assert.equal(booking.customer_phone, '0771234567');
   assert.equal(booking.child_name, 'Ama birthday');
   assert.equal(booking.people, 20);
   assert.equal(booking.agreed_price, 10000);
-  assert.equal(booking.advance_paid, 2500);
-  assert.equal(booking.advance_method, 'cash');
+  assert.equal(booking.advance_paid, 0);
+  assert.equal(booking.advance_method, '');
   assert.equal(booking.status, 'pending');
   assert.equal(booking.exclusive, true);
   assert.equal(booking.notes, 'Cake');
   assert.equal(booking.planned_ends_at, '2026-12-23T12:00:00+02:00');
 });
 
-test('a confirmed event needs the package advance share', async () => {
-  await assert.rejects(
-    bookingService.createBooking(TENANT, eventInput({ status: 'confirmed', advance_paid: 1000 })),
-    /advance must be at least 25%/
-  );
-  const booking = await bookingService.createBooking(TENANT, eventInput({ status: 'confirmed' }));
+test('a confirmed event does not need a down payment', async () => {
+  const booking = await bookingService.createBooking(TENANT, eventInput({ status: 'confirmed', advance_paid: 0 }));
   assert.equal(booking.status, 'reserved');
+  assert.equal(booking.advance_paid, 0);
 });
 
 test('an event booking needs the parent, phone and child or event name', async () => {
