@@ -5,9 +5,11 @@ const itemController = require('../controllers/itemController');
 const { authenticate, requireInventoryManage } = require('../middleware/auth');
 const validate = require('../middleware/validate');
 const redactCost = require('../middleware/redactCost');
+const requireModule = require('../middleware/requireModule');
 
 // All routes require authentication
 router.use(authenticate);
+router.use(requireModule('inventory'));
 // Buying price is only for people who manage stock or read reports; tellers get selling data only.
 router.use(redactCost);
 

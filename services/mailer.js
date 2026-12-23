@@ -2,12 +2,25 @@ const nodemailer = require('nodemailer');
 
 let transport = null;
 
+// MAIL_TRANSPORT=ses sends through the Amazon SES API with the runtime's IAM role, so no SMTP
+// password exists. Otherwise SMTP_HOST selects plain SMTP.
+function usesSes(env = process.env) {
+  return String(env.MAIL_TRANSPORT || '').trim().toLowerCase() === 'ses';
+}
+
 function isConfigured(env = process.env) {
-  return Boolean(env.SMTP_HOST && String(env.SMTP_HOST).trim());
+  return usesSes(env) || Boolean(env.SMTP_HOST && String(env.SMTP_HOST).trim());
 }
 
 function getTransport(env = process.env) {
   if (transport) return transport;
+  if (usesSes(env)) {
+    const { SESv2Client, SendEmailCommand } = require('@aws-sdk/client-sesv2');
+    transport = nodemailer.createTransport({
+      SES: { sesClient: new SESv2Client({ region: env.SES_REGION || env.AWS_REGION }), SendEmailCommand },
+    });
+    return transport;
+  }
   const port = Number(env.SMTP_PORT) || 587;
   transport = nodemailer.createTransport({
     host: env.SMTP_HOST,

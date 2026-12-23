@@ -12,6 +12,8 @@ const { ROLES } = require('../../config/permissions');
 const ENTITY = require('../entityTypes');
 const BaseDynamoRepository = require('./baseDynamoRepository');
 const { usernameFromEmail, normalizeEmail } = require('../../utils/staffUsername');
+const { readBusinessType, sanitizeAddons, normalizeStoredType } = require('../../config/businessTypes');
+const { readVenueType, normalizeStoredVenue } = require('../../config/venueTypes');
 
 const PLATFORM_TENANT = 0;
 const META_SK = 'METADATA';
@@ -138,6 +140,11 @@ class AuthDynamoRepository {
       name: res.Item.name,
       slug: res.Item.slug,
       status: res.Item.status,
+      business_type: normalizeStoredType(res.Item.business_type),
+      venue_type: normalizeStoredType(res.Item.business_type) === 'booking'
+        ? normalizeStoredVenue(res.Item.venue_type)
+        : null,
+      enabled_modules: sanitizeAddons(res.Item.enabled_modules),
     };
   }
 
@@ -321,7 +328,21 @@ class AuthDynamoRepository {
     return new Date(trial.ends_at) < new Date();
   }
 
-  async registerTenantOwner({ businessName, fullName, email, username, passwordHash, phone, countryCode }) {
+  async registerTenantOwner({
+    businessName,
+    fullName,
+    email,
+    username,
+    passwordHash,
+    phone,
+    countryCode,
+    businessType,
+    venueType,
+    enabledModules,
+  }) {
+    const business_type = readBusinessType(businessType);
+    const venue_type = readVenueType(venueType, business_type);
+    const enabled_modules = sanitizeAddons(enabledModules);
     const slug = await this.uniqueSlug(businessName || email);
     const ownerEmail = normalizeEmail(email);
     const ownerUsername =
@@ -343,6 +364,9 @@ class AuthDynamoRepository {
           name: businessName || 'My Store',
           slug,
           status: 'active',
+          business_type,
+          venue_type,
+          enabled_modules,
           tenantId,
         },
       })
@@ -414,12 +438,14 @@ class AuthDynamoRepository {
           name: businessName || 'My Store',
           slug,
           status: 'active',
+          business_type,
+          venue_type,
           createdAt: new Date().toISOString(),
         },
       })
     );
 
-    return { tenantId, branchId, userId, trialEndsAt: endsAt.toISOString() };
+    return { tenantId, branchId, userId, trialEndsAt: endsAt.toISOString(), businessType: business_type, venueType: venue_type };
   }
 
   async _resolveTenantIdForUser(userId) {
@@ -628,7 +654,7 @@ class AuthDynamoRepository {
     return (
       !u.deleted_at &&
       this._matchesIdentity(u, identifier) &&
-      u.role === ROLES.TELLER &&
+      (u.role === ROLES.TELLER || u.role === ROLES.TENANT_ADMIN) &&
       (u.is_active === 1 || u.is_active === true) &&
       u.email_verified_at &&
       u.pin_hash &&

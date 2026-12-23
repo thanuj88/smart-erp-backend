@@ -7,8 +7,11 @@ const {
   deleteSettings
 } = require('../controllers/installmentSettingsController');
 
+const requireModule = require('../middleware/requireModule');
+
 // All routes require authentication
 router.use(authenticate);
+router.use(requireModule('installments'));
 
 // GET /api/installment-settings - Get all installment settings (all users)
 router.get('/', getAllSettings);

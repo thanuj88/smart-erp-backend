@@ -1,4 +1,3 @@
-const fs = require('fs');
 const { TransactWriteCommand, GetCommand } = require('@aws-sdk/lib-dynamodb');
 const BaseDynamoRepository = require('./baseDynamoRepository');
 const ENTITY = require('../entityTypes');
@@ -13,12 +12,14 @@ const installmentSettingDynamoRepository = require('./installmentSettingDynamoRe
 const returnDynamoRepository = require('./returnDynamoRepository');
 const promotionDynamoRepository = require('./promotionDynamoRepository');
 const { resolveOrderNumber, normalizeOrderNumber } = require('../../utils/orderId');
-const { savePrivateWitnessImage, resolveWitnessImageFile } = require('../../utils/privateUpload');
+const { savePrivateWitnessImage, discardWitnessImage } = require('../../utils/privateUpload');
 const { MAX_INSTALLMENT_LINES, mergeInstallmentLines } = require('../../utils/installmentLines');
 const { priceBill, bookedUnitPrice, saleChargeFields, readChargeInput, roundMoney } = require('../../utils/salePricing');
 const { discountAuditFields } = require('../../utils/discountPolicy');
 const { authorizeSaleDiscount } = require('../../services/discountApprovalService');
 const { filterTellerSales } = require('../../utils/tellerSales');
+const expenseDynamoRepository = require('./expenseDynamoRepository');
+const { sumExpenses, applyExpensesToSummary } = require('../../utils/expenses');
 
 const RETURN_TYPES = ['cash', 'defect', 'warranty'];
 // DynamoDB deletes the marker after this. While the item still exists, a repeat key replays the sale.
@@ -268,6 +269,27 @@ class OrderDynamoRepository extends BaseDynamoRepository {
 
     const resolvedLines = [];
     for (const line of lines) {
+      if (line.lineType === 'service' || line.line_type === 'service') {
+        const unit = Number(line.unitPrice ?? line.unit_price);
+        const name = String(line.name || '').trim();
+        const quantity = Number(line.quantity) || 1;
+        if (!name || !Number.isFinite(unit) || unit < 0 || !Number.isInteger(quantity) || quantity < 1) {
+          throw Object.assign(new Error('A session charge needs a name, price, and quantity'), { status: 400 });
+        }
+        resolvedLines.push({
+          itemId: null,
+          quantity,
+          lineType: 'service',
+          bookingId: line.bookingId || line.booking_id || null,
+          item: {
+            name,
+            selling_price: unit,
+            buying_price: 0,
+            category_name: line.categoryName || line.category_name || 'Bookings',
+          },
+        });
+        continue;
+      }
       const item = await productDynamoRepository.getById(tenantId, line.itemId);
       if (!item) {
         throw Object.assign(new Error(`Item not found: ${line.itemId}`), { status: 404 });
@@ -301,7 +323,7 @@ class OrderDynamoRepository extends BaseDynamoRepository {
       const saleId = index === 0 ? firstSaleId : `${Date.now()}${index}${Math.floor(Math.random() * 10000)}`;
       const { item, quantity, itemId } = line;
       return this.toRecord(tenantId, saleId, {
-        item_id: String(itemId),
+        item_id: itemId != null && itemId !== '' ? String(itemId) : null,
         item_name: item.name,
         quantity,
         buying_price: item.buying_price,
@@ -310,6 +332,12 @@ class OrderDynamoRepository extends BaseDynamoRepository {
         payment_type: 'cash',
         returned_qty: 0,
         ...this._categoryFromProduct(item),
+        ...(line.lineType === 'service'
+          ? {
+              line_type: 'service',
+              booking_id: line.bookingId ? String(line.bookingId) : null,
+            }
+          : {}),
         order_number: resolvedOrderNumber,
         teller_id: user.id,
         teller_name: user.username,
@@ -344,6 +372,7 @@ class OrderDynamoRepository extends BaseDynamoRepository {
         },
       },
     ];
+    const stockReasonAt = [];
     priced.lines.forEach((line, index) => {
       transactItems.push({
         Put: {
@@ -352,6 +381,10 @@ class OrderDynamoRepository extends BaseDynamoRepository {
           ConditionExpression: 'attribute_not_exists(PK)',
         },
       });
+      if (line.lineType === 'service' || line.itemId == null) {
+        stockReasonAt[index] = null;
+        return;
+      }
       transactItems.push({
         Update: {
           TableName: tableName,
@@ -364,6 +397,7 @@ class OrderDynamoRepository extends BaseDynamoRepository {
           ExpressionAttributeValues: { ':qty': line.quantity, ':now': saleDate },
         },
       });
+      stockReasonAt[index] = transactItems.length - 1;
     });
 
     try {
@@ -380,7 +414,9 @@ class OrderDynamoRepository extends BaseDynamoRepository {
 
       // Stock changed since the pre-check: name the product that ran out. Nothing was written.
       for (let index = 0; index < priced.lines.length; index += 1) {
-        if (reasons[2 + index * 2]?.Code === 'ConditionalCheckFailed') {
+        const reasonIndex = stockReasonAt[index];
+        if (reasonIndex == null) continue;
+        if (reasons[reasonIndex]?.Code === 'ConditionalCheckFailed') {
           const fresh = await productDynamoRepository.getById(tenantId, priced.lines[index].itemId);
           throw Object.assign(
             new Error(`Insufficient stock for ${priced.lines[index].item.name}`),
@@ -428,9 +464,7 @@ class OrderDynamoRepository extends BaseDynamoRepository {
   }
 
   async _discardWitnessImage(storedPath) {
-    const full = resolveWitnessImageFile(storedPath);
-    if (!full) return;
-    await fs.promises.unlink(full).catch(() => {});
+    await discardWitnessImage(storedPath);
   }
 
   async processInstallmentSale(tenantId, user, payload) {
@@ -510,11 +544,11 @@ class OrderDynamoRepository extends BaseDynamoRepository {
       existingCustomer?.id_card_no || String(customer.idCardNo || '').trim() || null;
 
     // The customer's ID photo is stored privately, the same way as the witness photo.
-    const customerIdImagePath = customer.idImage ? savePrivateWitnessImage(customer.idImage) : null;
+    const customerIdImagePath = customer.idImage ? await savePrivateWitnessImage(customer.idImage) : null;
 
     let witnessIdImage = null;
     if (witnessInBill && witness.idImage) {
-      witnessIdImage = savePrivateWitnessImage(witness.idImage);
+      witnessIdImage = await savePrivateWitnessImage(witness.idImage);
     }
 
     const saleDate = new Date().toISOString();
@@ -675,10 +709,11 @@ class OrderDynamoRepository extends BaseDynamoRepository {
   }
 
   async _buildIncomeSummary(tenantId, dateFilter, tellerId, isAdmin = true) {
-    const [allSales, plans, payments] = await Promise.all([
+    const [allSales, plans, payments, expenses] = await Promise.all([
       this.getAll(tenantId),
       installmentPlanDynamoRepository.queryByTenant(tenantId),
       installmentPaymentDynamoRepository.getAll(tenantId),
+      isAdmin ? expenseDynamoRepository.getAll(tenantId) : Promise.resolve([]),
     ]);
 
     const matchesTeller = (sale) => isAdmin || String(sale.teller_id) === String(tellerId);
@@ -714,7 +749,7 @@ class OrderDynamoRepository extends BaseDynamoRepository {
       cashSales.reduce((sum, sale) => sum + (Number(sale.total) || 0), 0) + cashReturnTotal;
     const totalPurchase = regularSales.reduce((sum, sale) => sum + this._saleCost(sale), 0);
 
-    return {
+    const summary = {
       total_sales: cashSales.length,
       total_revenue: cashRevenue,
       total_purchase: totalPurchase,
@@ -725,6 +760,11 @@ class OrderDynamoRepository extends BaseDynamoRepository {
       installment_income: installmentIncome,
       total_actual_income: cashRevenue + downPaymentIncome + installmentIncome,
     };
+
+    // Store-wide profit is cash-sales profit after operating expenses. Teller-scoped
+    // summaries stay on that teller's sales and do not absorb shop rent or bills.
+    if (!isAdmin) return { ...summary, total_expenses: 0, gross_profit: summary.total_profit };
+    return applyExpensesToSummary(summary, sumExpenses(expenses, dateFilter));
   }
 
   async getTopProducts(tenantId, range, limit) {

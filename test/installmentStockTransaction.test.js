@@ -86,6 +86,7 @@ test('installment checkout books sales, plan, payments, witness, and stock in on
     throw new Error('payments must be written inside the transaction');
   };
   orderDynamoRepository.client.send = async (command) => {
+    if (!(command instanceof TransactWriteCommand)) return {};
     writes.push(command);
     return {};
   };
@@ -140,7 +141,8 @@ test('a lost stock race cancels the bill and reports the product that ran out', 
   };
   promotionDynamoRepository.getActive = async () => [];
   installmentSettingDynamoRepository.getByMonths = async () => ({ months: 3, interest_rate: 10 });
-  orderDynamoRepository.client.send = async () => {
+  orderDynamoRepository.client.send = async (command) => {
+    if (!(command instanceof TransactWriteCommand)) return {};
     const error = new Error('cancelled');
     error.name = 'TransactionCanceledException';
     error.CancellationReasons = [

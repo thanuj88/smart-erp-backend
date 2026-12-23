@@ -33,6 +33,10 @@ beforeEach(() => {
   recorded = [];
   mock.restoreAll();
   mock.method(permissionService, 'getPermissionsForRole', async (role) => allow(role));
+  mock.method(require('../repositories/dynamodb/authDynamoRepository'), 'getTenantMeta', async () => ({
+    business_type: 'retail',
+    enabled_modules: [],
+  }));
   mock.method(installmentPaymentService, 'getPending', async () => [{ id: 'pay1', status: 'pending' }]);
   mock.method(installmentPaymentDynamo, 'getById', async () => ({
     id: 'pay1',

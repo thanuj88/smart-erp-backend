@@ -10,6 +10,10 @@ const { verifyCaptcha } = require('../utils/captcha');
 const mailer = require('../services/mailer');
 const { loginChallengeFailure, needsCaptcha, isMobileClient } = require('../utils/loginChallenge');
 const { phoneValidationMessage, toE164, getCountry } = require('../utils/phone');
+const { pinProblem } = require('../utils/pin');
+const { resolveModules } = require('../config/businessTypes');
+const { venueProfile } = require('../config/venueTypes');
+const { seedStarterSafely } = require('../services/venueStarterService');
 
 function clientMeta(req) {
   return {
@@ -27,12 +31,24 @@ async function formatUserResponse(user, trialEndsAt) {
   let tenantSlug = null;
   let tenantSettings = null;
   let currency = null;
+  let businessType = 'retail';
+  let venueType = null;
+  let venue = null;
+  let modules = resolveModules({});
   if (user.tenant_id) {
     const meta = await getAuthRepository().getTenantMeta(user.tenant_id);
     tenantSlug = meta?.slug || null;
+    businessType = meta?.business_type || 'retail';
+    venueType = meta?.venue_type || null;
+    venue = venueProfile(meta || {});
+    modules = resolveModules(meta || {});
     tenantSettings = await tenantSettingsService.getForTenant(user.tenant_id);
     currency = tenantSettings.currency;
   }
+  const credentialSource =
+    user.pin_hash !== undefined
+      ? user
+      : await getAuthRepository().findUserWithPassword(user.id, user.tenant_id);
   return {
     id: user.id,
     username: user.username,
@@ -46,6 +62,11 @@ async function formatUserResponse(user, trialEndsAt) {
     trialEndsAt: trialEndsAt || null,
     currency,
     tenantSettings,
+    businessType,
+    venueType,
+    venueProfile: venue,
+    modules,
+    hasPin: Boolean(credentialSource?.pin_hash),
   };
 }
 
@@ -80,7 +101,18 @@ async function assertAccountActive(user, tenantId) {
 
 const register = async (req, res) => {
   try {
-    const { email, password, fullName, businessName, captchaToken, country, phone } = req.body;
+    const {
+      email,
+      password,
+      fullName,
+      businessName,
+      captchaToken,
+      country,
+      phone,
+      businessType,
+      venueType,
+      enabledModules,
+    } = req.body;
 
     if (!email || !password || !fullName || !businessName) {
       return res.status(400).json({ error: 'Email, password, full name, and business name are required' });
@@ -112,14 +144,25 @@ const register = async (req, res) => {
     }
 
     const passwordHash = await bcrypt.hash(password, authConfig.bcryptRounds);
-    const { userId, tenantId, trialEndsAt } = await getAuthRepository().registerTenantOwner({
-      businessName,
-      fullName,
-      email,
-      passwordHash,
-      phone: toE164(phone, selectedCountry.code),
-      countryCode: selectedCountry.code,
-    });
+    let registered;
+    try {
+      registered = await getAuthRepository().registerTenantOwner({
+        businessName,
+        fullName,
+        email,
+        passwordHash,
+        phone: toE164(phone, selectedCountry.code),
+        countryCode: selectedCountry.code,
+        businessType,
+        venueType,
+        enabledModules,
+      });
+    } catch (error) {
+      if (error.status) return res.status(error.status).json({ error: error.message });
+      throw error;
+    }
+    const { userId, tenantId } = registered;
+    await seedStarterSafely(tenantId, registered.businessType, registered.venueType);
 
     await tenantSettingsService.updateForTenant(tenantId, {
       businessName,
@@ -487,6 +530,33 @@ const resetPassword = async (req, res) => {
   }
 };
 
+const setPin = async (req, res) => {
+  try {
+    const problem = pinProblem(req.body?.pin);
+    if (problem) {
+      return res.status(400).json({ error: problem });
+    }
+
+    const user = await getAuthRepository().findUserWithPassword(req.user.id, req.user.tenantId);
+    if (!user) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    const role = normalizeRole(user.role);
+    if (role !== ROLES.TENANT_ADMIN) {
+      return res.status(403).json({ error: 'Only a store admin can add the tenant PIN' });
+    }
+    if (user.pin_hash) {
+      return res.status(409).json({ error: 'A PIN is already set' });
+    }
+
+    await getAuthRepository().setUserPin(user.id, await tokenService.hashPin(req.body.pin));
+    res.json({ hasPin: true });
+  } catch (error) {
+    console.error('Set PIN error:', error);
+    res.status(500).json({ error: 'Server error' });
+  }
+};
+
 const getProfile = async (req, res) => {
   try {
     const user = await getAuthRepository().findUserById(req.user.id, req.user.tenantId);
@@ -598,6 +668,7 @@ module.exports = {
   forgotPassword,
   resetPassword,
   getProfile,
+  setPin,
   changePassword,
   listSessions,
   revokeSession,

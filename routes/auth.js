@@ -76,6 +76,14 @@ router.post(
 router.get('/profile', authenticate, authController.getProfile);
 
 router.post(
+  '/pin',
+  authenticate,
+  [body('pin').isString().isLength({ min: 6, max: 8 })],
+  validate,
+  authController.setPin
+);
+
+router.post(
   '/change-password',
   authenticate,
   [body('currentPassword').notEmpty(), body('newPassword').isLength({ min: 8 })],

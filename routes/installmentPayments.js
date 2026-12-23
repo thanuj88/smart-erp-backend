@@ -8,8 +8,11 @@ const {
   getOverduePayments
 } = require('../controllers/installmentPaymentController');
 
+const requireModule = require('../middleware/requireModule');
+
 // All routes require authentication and an installment-capable role
 router.use(authenticate);
+router.use(requireModule('installments'));
 router.use(canWorkInstallments);
 
 // GET /api/installment-payments/pending - Get pending payments
