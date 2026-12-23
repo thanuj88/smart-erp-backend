@@ -172,7 +172,7 @@ async function updateForTenant(tenantId, payload) {
   if (payload.removeReceiptLogo) {
     receipt.logo = null;
   } else if (payload.receipt?.logo && String(payload.receipt.logo).startsWith('data:')) {
-    receipt.logo = saveReceiptLogo(payload.receipt.logo, tenantId);
+    receipt.logo = await saveReceiptLogo(payload.receipt.logo, tenantId);
   } else {
     receipt.logo = current.receipt?.logo || null;
   }

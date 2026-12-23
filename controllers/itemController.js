@@ -87,7 +87,7 @@ const createItem = async (req, res) => {
       categoryId,
       barcode,
       imagePath: req.body.image
-        ? saveImage(
+        ? await saveImage(
             req.body.image,
             'products',
             `product_${Date.now()}${Math.floor(Math.random() * 1000)}.jpg`
@@ -129,7 +129,7 @@ const updateItem = async (req, res) => {
     const sellingPrice = req.body.sellingPrice ?? item.selling_price;
     let imagePath = item.image_path;
     if (req.body.image) {
-      imagePath = saveImage(
+      imagePath = await saveImage(
         req.body.image,
         'products',
         `product_${req.params.id}_${Date.now()}.jpg`

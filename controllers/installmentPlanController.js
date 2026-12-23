@@ -1,7 +1,6 @@
 const installmentPlanService = require('../services/installmentPlanService');
-const fs = require('fs');
 const { resolveTenantId } = require('../utils/tenant');
-const { resolveWitnessImageFile } = require('../utils/privateUpload');
+const { readWitnessImage } = require('../utils/privateUpload');
 
 // The stored file path is internal. Callers only learn whether a photo exists.
 const publicPlan = (plan) => {
@@ -65,15 +64,15 @@ const getCustomerIdImage = async (req, res) => {
     const plan = await installmentPlanService.getById(resolveTenantId(req), req.params.id);
     if (!plan) return res.status(404).json({ error: 'Installment plan not found' });
 
-    const file = resolveWitnessImageFile(plan.customer_id_image_path);
-    if (!file || !fs.existsSync(file)) {
+    const image = await readWitnessImage(plan.customer_id_image_path);
+    if (!image) {
       return res.status(404).json({ error: 'ID image not found' });
     }
 
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.type('jpeg');
-    return res.sendFile(file);
+    return res.send(image);
   } catch (error) {
     console.error('Customer ID image error:', error);
     return res.status(500).json({ error: 'Server error' });
