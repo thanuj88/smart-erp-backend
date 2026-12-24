@@ -1,5 +1,10 @@
 const authConfig = require('../config/auth');
 
+function minScore(env = process.env) {
+  const parsed = Number(env.RECAPTCHA_MIN_SCORE);
+  return Number.isFinite(parsed) ? parsed : 0.5;
+}
+
 async function verifyCaptcha(token) {
   if (authConfig.skipCaptcha) return true;
   if (!token) return false;
@@ -22,11 +27,14 @@ async function verifyCaptcha(token) {
       body: params.toString(),
     });
     const data = await res.json();
-    return data.success === true;
+    if (data.success !== true) return false;
+    // v3 replies include a score. v2 replies do not, so a missing score still passes.
+    if (typeof data.score === 'number' && data.score < minScore()) return false;
+    return true;
   } catch (err) {
     console.error('Captcha verification failed:', err.message);
     return false;
   }
 }
 
-module.exports = { verifyCaptcha };
+module.exports = { verifyCaptcha, minScore };
