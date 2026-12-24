@@ -1,0 +1,25 @@
+{
+  "name": "posbright-infra",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AWS infrastructure for POSBright (CDK)",
+  "scripts": {
+    "build": "tsc --noEmit",
+    "synth": "cdk synth",
+    "diff": "cdk diff",
+    "deploy:account": "cdk deploy PosBright-Account",
+    "deploy:prod": "cdk deploy PosBright-prod-Edge PosBright-prod-App -c stage=prod",
+    "deploy:staging": "cdk deploy PosBright-staging-Edge PosBright-staging-App -c stage=staging",
+    "deploy:site": "node scripts/deploy-static.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "aws-cdk": "^2.1152.0",
+    "tsx": "^4.23.16",
+    "typescript": "~5.9.3"
+  },
+  "dependencies": {
+    "aws-cdk-lib": "^2.279.0",
+    "constructs": "^10.8.1"
+  }
+}

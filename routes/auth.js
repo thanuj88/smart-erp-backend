@@ -8,6 +8,7 @@ const {
   loginLimiter,
   registerLimiter,
   passwordResetLimiter,
+  refreshLimiter,
 } = require('../middleware/rateLimit');
 
 router.post(
@@ -23,6 +24,14 @@ router.post(
   ],
   validate,
   authController.register
+);
+
+router.post(
+  '/resend-verification',
+  passwordResetLimiter,
+  [body('email').isEmail().normalizeEmail()],
+  validate,
+  authController.resendVerification
 );
 
 router.get('/verify-email', authController.verifyEmail);
@@ -44,7 +53,7 @@ router.post(
   authController.loginPin
 );
 
-router.post('/refresh', authController.refresh);
+router.post('/refresh', refreshLimiter, authController.refresh);
 
 router.post('/logout', authenticate, authController.logout);
 
@@ -67,6 +76,14 @@ router.post(
 router.get('/profile', authenticate, authController.getProfile);
 
 router.post(
+  '/pin',
+  authenticate,
+  [body('pin').isString().isLength({ min: 6, max: 8 })],
+  validate,
+  authController.setPin
+);
+
+router.post(
   '/change-password',
   authenticate,
   [body('currentPassword').notEmpty(), body('newPassword').isLength({ min: 8 })],
@@ -76,6 +93,7 @@ router.post(
 
 router.get('/sessions', authenticate, authController.listSessions);
 router.delete('/sessions/:id', authenticate, authController.revokeSession);
-router.get('/branches', authController.listBranches);
+// Branch names are not public. Callers see their own shop; platform operators pass ?tenantId=.
+router.get('/branches', authenticate, authController.listBranches);
 
 module.exports = router;

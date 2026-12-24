@@ -24,14 +24,15 @@ router.get('/tenants/:id', requirePermission(PERMISSIONS.TENANTS_VIEW, PERMISSIO
 router.post('/tenants', requirePermission(PERMISSIONS.TENANTS_MANAGE), platformController.createTenant);
 router.put('/tenants/:id/plan', requirePermission(PERMISSIONS.TENANTS_MANAGE), platformController.assignTenantPlan);
 router.patch('/tenants/:id/status', requirePermission(PERMISSIONS.TENANTS_MANAGE), platformController.updateTenantStatus);
+router.patch('/tenants/:id/business-type', requirePermission(PERMISSIONS.TENANTS_MANAGE), platformController.updateBusinessType);
 
 // SaaS plans
 router.get('/plans', requirePermission(...platform), platformController.listPlans);
 router.post('/plans', requirePermission(PERMISSIONS.PLATFORM_MANAGE), platformController.createPlan);
 router.put('/plans/:code', requirePermission(PERMISSIONS.PLATFORM_MANAGE), platformController.updatePlan);
 
-// Platform users (all tenants)
-router.get('/users', requirePermission(PERMISSIONS.PLATFORM_MANAGE, PERMISSIONS.USERS_MANAGE), platformController.listUsers);
+// Platform users (all tenants). Platform-only: tenant `users:manage` must never reach this list.
+router.get('/users', requirePermission(PERMISSIONS.PLATFORM_MANAGE), platformController.listUsers);
 router.post('/users', requirePermission(PERMISSIONS.PLATFORM_MANAGE), platformController.createUser);
 router.put('/users/:id', requirePermission(PERMISSIONS.PLATFORM_MANAGE), platformController.updateUser);
 

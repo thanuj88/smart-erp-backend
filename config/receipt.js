@@ -60,7 +60,7 @@ function clampText(value, fallback) {
   return text.slice(0, MAX_LEN);
 }
 
-function saveReceiptLogo(dataUrl, tenantId) {
+async function saveReceiptLogo(dataUrl, tenantId) {
   const match = String(dataUrl || '').match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
   if (!match || !LOGO_TYPES[match[1]]) {
     throw Object.assign(new Error('Logo must be a PNG, JPG, or WebP image.'), { status: 400 });

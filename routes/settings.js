@@ -14,4 +14,11 @@ router.put(
   settingsController.updateSettings
 );
 
+router.put(
+  '/modules',
+  authenticate,
+  requirePermission(PERMISSIONS.SETTINGS_MANAGE),
+  settingsController.updateModules
+);
+
 module.exports = router;

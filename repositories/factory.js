@@ -9,6 +9,12 @@ const installmentSettingDynamo = require('./dynamodb/installmentSettingDynamoRep
 const authDynamo = require('./dynamodb/authDynamoRepository');
 const rbacDynamo = require('./dynamodb/rbacDynamoRepository');
 const platformDynamo = require('./dynamodb/platformDynamoRepository');
+const activityLogDynamo = require('./dynamodb/activityLogDynamoRepository');
+const resourceDynamo = require('./dynamodb/resourceDynamoRepository');
+const packageDynamo = require('./dynamodb/packageDynamoRepository');
+const bookingDynamo = require('./dynamodb/bookingDynamoRepository');
+const expenseDynamo = require('./dynamodb/expenseDynamoRepository');
+const expenseCategoryDynamo = require('./dynamodb/expenseCategoryDynamoRepository');
 
 let authRepositoryInstance;
 
@@ -27,4 +33,10 @@ module.exports = {
   getInstallmentSettingRepository: () => installmentSettingDynamo,
   getRbacRepository: () => rbacDynamo,
   getPlatformRepository: () => platformDynamo,
+  getActivityLogRepository: () => activityLogDynamo,
+  getResourceRepository: () => resourceDynamo,
+  getPackageRepository: () => packageDynamo,
+  getBookingRepository: () => bookingDynamo,
+  getExpenseRepository: () => expenseDynamo,
+  getExpenseCategoryRepository: () => expenseCategoryDynamo,
 };

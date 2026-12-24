@@ -25,12 +25,20 @@ class ProductService {
     return this.repo.search(tenantId, term);
   }
 
+  getByBarcode(tenantId, code, symbology) {
+    return this.repo.getByBarcode(tenantId, code, symbology);
+  }
+
   create(tenantId, data) {
     return this.repo.create(tenantId, data);
   }
 
   update(tenantId, id, data) {
     return this.repo.update(tenantId, id, data);
+  }
+
+  releaseReturnQuantity(tenantId, id, quantity) {
+    return this.repo.releaseReturnQuantity(tenantId, id, quantity);
   }
 
   delete(tenantId, id) {

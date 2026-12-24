@@ -1,0 +1,42 @@
+{
+  "app": "npx tsx bin/posbright.ts",
+  "watch": {
+    "include": ["bin/**", "lib/**"]
+  },
+  "context": {
+    "@aws-cdk/core:defaultCrossStackReferences": "strong",
+    "region": "ap-south-1",
+    "domainName": "posbright.com",
+    "hostedZoneId": "REPLACE_WITH_ROUTE53_HOSTED_ZONE_ID",
+    "alarmEmail": "REPLACE_WITH_ALERT_EMAIL",
+    "monthlyBudgetUsd": 25,
+    "enableGuardDuty": true,
+    "createGithubOidcProvider": true,
+    "github": {
+      "owner": "thanuj88",
+      "backendRepo": "smart-erp-backend",
+      "frontendRepo": "smart-erp-frontend",
+      "marketingRepo": ""
+    },
+    "stages": {
+      "prod": {
+        "branch": "main",
+        "marketingHost": "www.posbright.com",
+        "marketingRedirectHosts": ["posbright.com"],
+        "appHost": "app.posbright.com",
+        "appRedirectHosts": ["www.app.posbright.com"],
+        "mailFrom": "POSBright <no-reply@posbright.com>",
+        "enableWaf": true
+      },
+      "staging": {
+        "branch": "dev",
+        "marketingHost": "staging.posbright.com",
+        "marketingRedirectHosts": [],
+        "appHost": "app.staging.posbright.com",
+        "appRedirectHosts": [],
+        "mailFrom": "POSBright Staging <no-reply@posbright.com>",
+        "enableWaf": false
+      }
+    }
+  }
+}

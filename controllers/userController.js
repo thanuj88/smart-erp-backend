@@ -9,22 +9,34 @@ const {
   buildTenantPrefix,
 } = require('../utils/staffUsername');
 const staffUserService = require('../services/staffUserService');
-
-const STAFF_ROLES = [
-  ROLES.MANAGER,
-  ROLES.TELLER,
-  ROLES.INVENTORY,
-  ROLES.ACCOUNTANT,
-];
+const { withoutCredentialFields } = require('../utils/publicUser');
+const { pinProblem } = require('../utils/pin');
+const { isStaffRole, STAFF_ROLE_ERROR } = require('../config/staffRoles');
+const activityLog = require('../services/activityLogService');
 
 const getAllUsers = async (req, res) => {
   try {
-    const tenantId = req.user.role === ROLES.SUPER_ADMIN ? null : req.user.tenantId;
+    const isMissing = (v) => v === undefined || v === null || v === '';
+    let tenantId;
+    if (req.user.role === ROLES.SUPER_ADMIN) {
+      // The platform account has tenantId 0, which is not a shop. It must name the shop it wants.
+      const requested = req.query.tenantId;
+      if (isMissing(requested) || typeof requested !== 'string' || !/^\d+$/.test(requested) || Number(requested) < 1) {
+        return res.status(400).json({
+          error: 'tenantId query parameter is required. Use /api/platform/users for platform staff.',
+        });
+      }
+      tenantId = Number(requested);
+    } else {
+      // 0 is a valid-looking falsy value, so test for missing explicitly and never fall back to tenant 1.
+      if (isMissing(req.user.tenantId)) {
+        return res.status(403).json({ error: 'No shop is associated with this account' });
+      }
+      tenantId = req.user.tenantId;
+    }
     const repo = getAuthRepository();
-    const users = tenantId
-      ? await repo.getStaffUsers(tenantId)
-      : await repo.getStaffUsers(req.user.tenantId || 1);
-    res.json(users);
+    const users = await repo.getStaffUsers(tenantId);
+    res.json(withoutCredentialFields(users));
   } catch (error) {
     console.error('Get users error:', error);
     res.status(500).json({ error: 'Server error' });
@@ -41,11 +53,16 @@ const createUser = async (req, res) => {
       return res.status(400).json({ error: 'Email, password, and role are required' });
     }
 
+    if (!isStaffRole(role)) {
+      return res.status(400).json({ error: STAFF_ROLE_ERROR });
+    }
     const normalizedRole = normalizeRole(role);
-    if (!STAFF_ROLES.includes(normalizedRole)) {
-      return res.status(400).json({
-        error: 'Staff role must be MANAGER, TELLER, INVENTORY, or ACCOUNTANT',
-      });
+
+    if (pin) {
+      const pinError = pinProblem(pin);
+      if (pinError) {
+        return res.status(400).json({ error: pinError });
+      }
     }
 
     let finalUsername;
@@ -62,10 +79,7 @@ const createUser = async (req, res) => {
     }
 
     const hashedPassword = await bcrypt.hash(password, authConfig.bcryptRounds);
-    let pinHash = null;
-    if (pin) {
-      pinHash = await tokenService.hashPin(pin);
-    }
+    const pinHash = pin ? await tokenService.hashPin(pin) : null;
 
     const newUser = await repo.createStaffUser({
       tenantId,
@@ -79,7 +93,14 @@ const createUser = async (req, res) => {
       isActive: true,
     });
 
-    res.status(201).json(newUser);
+    await activityLog.record(req, {
+      tenantId: newUser?.tenant_id ?? tenantId,
+      action: activityLog.ACTIONS.USER_CREATED,
+      targetId: newUser?.id,
+      targetLabel: newUser?.email || normalizedEmail,
+      detail: normalizedRole,
+    });
+    res.status(201).json(withoutCredentialFields(newUser));
   } catch (error) {
     console.error('Create user error:', error);
     res.status(500).json({ error: 'Server error' });
@@ -101,11 +122,12 @@ const updateUser = async (req, res) => {
       return res.status(403).json({ error: 'Cannot modify users outside your organization' });
     }
 
-    if (role) {
-      const normalizedRole = normalizeRole(role);
-      if (normalizedRole === ROLES.SUPER_ADMIN || normalizedRole === ROLES.TENANT_ADMIN) {
-        return res.status(400).json({ error: 'Cannot assign admin roles via this endpoint' });
+    if (role !== undefined && role !== null && role !== '') {
+      // Same allowlist as create. Admin roles and any custom role name are refused.
+      if (!isStaffRole(role)) {
+        return res.status(400).json({ error: STAFF_ROLE_ERROR });
       }
+      const normalizedRole = normalizeRole(role);
       try {
         await staffUserService.assertStaffRoleChange(user.tenant_id, normalizedRole, user.role);
       } catch (quotaErr) {
@@ -115,6 +137,12 @@ const updateUser = async (req, res) => {
 
     let pinHash;
     if (pin !== undefined) {
+      if (pin) {
+        const pinError = pinProblem(pin);
+        if (pinError) {
+          return res.status(400).json({ error: pinError });
+        }
+      }
       pinHash = pin ? await tokenService.hashPin(pin) : null;
     }
 
@@ -142,13 +170,34 @@ const updateUser = async (req, res) => {
 
     const updated = await repo.updateStaffUser(userId, {
       username: finalUsername,
-      role: role ? normalizeRole(role) : undefined,
+      role: role !== undefined && role !== null && role !== '' ? normalizeRole(role) : undefined,
       fullName,
       branchId,
       pinHash,
     });
 
-    res.json(updated);
+    const names = [];
+    if (username && String(finalUsername).toLowerCase() !== String(user.username).toLowerCase()) {
+      names.push('username');
+    }
+    if (role !== undefined && role !== null && role !== '' && normalizeRole(role) !== user.role) {
+      names.push('role');
+    }
+    if (fullName !== undefined && String(fullName ?? '') !== String(user.full_name ?? user.fullName ?? '')) {
+      names.push('fullName');
+    }
+    if (branchId !== undefined && String(branchId ?? '') !== String(user.branch_id ?? user.branchId ?? '')) {
+      names.push('branchId');
+    }
+    if (pin !== undefined) names.push('pin');
+    await activityLog.record(req, {
+      tenantId: user.tenant_id,
+      action: activityLog.ACTIONS.USER_UPDATED,
+      targetId: user.id ?? userId,
+      targetLabel: user.email,
+      detail: names.join(', ') || null,
+    });
+    res.json(withoutCredentialFields(updated));
   } catch (error) {
     console.error('Update user error:', error);
     res.status(500).json({ error: 'Server error' });
@@ -174,6 +223,12 @@ const deleteUser = async (req, res) => {
     }
 
     await repo.softDeleteStaffUser(userId);
+    await activityLog.record(req, {
+      tenantId: user.tenant_id,
+      action: activityLog.ACTIONS.USER_DELETED,
+      targetId: user.id ?? userId,
+      targetLabel: user.email,
+    });
     res.json({ message: 'User deleted successfully' });
   } catch (error) {
     console.error('Delete user error:', error);

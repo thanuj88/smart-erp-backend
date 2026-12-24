@@ -9,11 +9,19 @@ class InstallmentPlanDynamoRepository extends BaseDynamoRepository {
 
   async enrich(tenantId, plan) {
     if (!plan) return null;
-    if (plan.customer_name) return plan;
+    // Walk-in plans have no member to copy from. Keep them so callers can still match on the phone.
+    if (!plan.customer_id) return plan;
+    // Plans made for a CRM member can be missing name or NIC (older plans). Fill from the member.
+    if (plan.customer_name && plan.customer_id_card) return plan;
     const customer = await customerDynamoRepository.getById(tenantId, plan.customer_id);
     if (customer) {
-      plan.customer_name = customer.name;
-      plan.customer_phone = customer.phone;
+      if (!plan.customer_name) {
+        plan.customer_name = customer.name;
+        plan.customer_phone = customer.phone;
+      }
+      if (!plan.customer_id_card && customer.id_card_no) {
+        plan.customer_id_card = customer.id_card_no;
+      }
     }
     return plan;
   }
@@ -45,10 +53,13 @@ class InstallmentPlanDynamoRepository extends BaseDynamoRepository {
     const id = data.id || `${Date.now()}${Math.floor(Math.random() * 1000)}`;
     await this.put(tenantId, id, {
       sale_id: data.sale_id ?? data.saleId,
+      sale_ids: data.sale_ids ?? data.saleIds ?? (data.sale_id || data.saleId ? [data.sale_id ?? data.saleId] : []),
       order_number: data.order_number ?? data.orderNumber ?? null,
       customer_id: data.customer_id ?? data.customerId ?? null,
       customer_name: data.customer_name ?? data.customerName ?? null,
       customer_phone: data.customer_phone ?? data.customerPhone ?? null,
+      customer_id_card: data.customer_id_card ?? data.customerIdCard ?? null,
+      customer_id_image_path: data.customer_id_image_path ?? data.customerIdImagePath ?? null,
       witness_id: data.witness_id ?? data.witnessId,
       total_amount: data.total_amount ?? data.totalAmount,
       down_payment: data.down_payment ?? data.downPayment,

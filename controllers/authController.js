@@ -1,17 +1,24 @@
 const bcrypt = require('bcryptjs');
 const { getAuthRepository } = require('../repositories/factory');
 const authConfig = require('../config/auth');
-const { ROLES, normalizeRole } = require('../config/permissions');
+const { ROLES, normalizeRole, userHasAnyPermission, PERMISSIONS } = require('../config/permissions');
 const permissionService = require('../services/permissionService');
 const tenantSettingsService = require('../services/tenantSettingsService');
 const { logAuthEvent } = require('../services/auditService');
 const tokenService = require('../services/tokenService');
 const { verifyCaptcha } = require('../utils/captcha');
+const mailer = require('../services/mailer');
+const { loginChallengeFailure, needsCaptcha, isMobileClient } = require('../utils/loginChallenge');
 const { phoneValidationMessage, toE164, getCountry } = require('../utils/phone');
+const { pinProblem } = require('../utils/pin');
+const { resolveModules } = require('../config/businessTypes');
+const { venueProfile } = require('../config/venueTypes');
+const { seedStarterSafely } = require('../services/venueStarterService');
 
 function clientMeta(req) {
   return {
-    ipAddress: req.ip || req.headers['x-forwarded-for'],
+    // req.ip honours X-Forwarded-For only for proxies listed in TRUST_PROXY. Never read the header here.
+    ipAddress: req.ip,
     userAgent: req.headers['user-agent'],
     deviceName: req.body.deviceName || req.headers['x-device-name'],
     deviceInfo: req.body.deviceInfo,
@@ -24,12 +31,24 @@ async function formatUserResponse(user, trialEndsAt) {
   let tenantSlug = null;
   let tenantSettings = null;
   let currency = null;
+  let businessType = 'retail';
+  let venueType = null;
+  let venue = null;
+  let modules = resolveModules({});
   if (user.tenant_id) {
     const meta = await getAuthRepository().getTenantMeta(user.tenant_id);
     tenantSlug = meta?.slug || null;
+    businessType = meta?.business_type || 'retail';
+    venueType = meta?.venue_type || null;
+    venue = venueProfile(meta || {});
+    modules = resolveModules(meta || {});
     tenantSettings = await tenantSettingsService.getForTenant(user.tenant_id);
     currency = tenantSettings.currency;
   }
+  const credentialSource =
+    user.pin_hash !== undefined
+      ? user
+      : await getAuthRepository().findUserWithPassword(user.id, user.tenant_id);
   return {
     id: user.id,
     username: user.username,
@@ -43,6 +62,11 @@ async function formatUserResponse(user, trialEndsAt) {
     trialEndsAt: trialEndsAt || null,
     currency,
     tenantSettings,
+    businessType,
+    venueType,
+    venueProfile: venue,
+    modules,
+    hasPin: Boolean(credentialSource?.pin_hash),
   };
 }
 
@@ -77,7 +101,18 @@ async function assertAccountActive(user, tenantId) {
 
 const register = async (req, res) => {
   try {
-    const { email, password, fullName, businessName, captchaToken, country, phone } = req.body;
+    const {
+      email,
+      password,
+      fullName,
+      businessName,
+      captchaToken,
+      country,
+      phone,
+      businessType,
+      venueType,
+      enabledModules,
+    } = req.body;
 
     if (!email || !password || !fullName || !businessName) {
       return res.status(400).json({ error: 'Email, password, full name, and business name are required' });
@@ -92,6 +127,12 @@ const register = async (req, res) => {
       return res.status(400).json({ error: phoneError });
     }
 
+    // An account that can never be verified is a dead end. Refuse before creating anything.
+    if (!mailer.isConfigured() && !authConfig.exposeDevTokens) {
+      console.error('Register refused: SMTP_HOST is not configured, so verification email cannot be sent.');
+      return res.status(503).json({ error: 'Sign-up is temporarily unavailable. Please try again later.' });
+    }
+
     const captchaOk = await verifyCaptcha(captchaToken);
     if (!captchaOk) {
       return res.status(400).json({ error: 'CAPTCHA verification failed' });
@@ -103,14 +144,25 @@ const register = async (req, res) => {
     }
 
     const passwordHash = await bcrypt.hash(password, authConfig.bcryptRounds);
-    const { userId, tenantId, trialEndsAt } = await getAuthRepository().registerTenantOwner({
-      businessName,
-      fullName,
-      email,
-      passwordHash,
-      phone: toE164(phone, selectedCountry.code),
-      countryCode: selectedCountry.code,
-    });
+    let registered;
+    try {
+      registered = await getAuthRepository().registerTenantOwner({
+        businessName,
+        fullName,
+        email,
+        passwordHash,
+        phone: toE164(phone, selectedCountry.code),
+        countryCode: selectedCountry.code,
+        businessType,
+        venueType,
+        enabledModules,
+      });
+    } catch (error) {
+      if (error.status) return res.status(error.status).json({ error: error.message });
+      throw error;
+    }
+    const { userId, tenantId } = registered;
+    await seedStarterSafely(tenantId, registered.businessType, registered.venueType);
 
     await tenantSettingsService.updateForTenant(tenantId, {
       businessName,
@@ -131,6 +183,18 @@ const register = async (req, res) => {
     const verifyUrl = `${process.env.APP_URL || 'http://localhost:3000'}/verify-email?token=${rawVerifyToken}`;
     if (authConfig.exposeDevTokens) {
       console.log(`[DEV] Email verification link: ${verifyUrl}`);
+    }
+    if (mailer.isConfigured()) {
+      try {
+        await mailer.sendVerificationEmail({ to: email, name: fullName, url: verifyUrl });
+      } catch (mailError) {
+        console.error('Verification email failed:', mailError.message);
+        return res.status(502).json({
+          error:
+            'Your account was created but we could not send the verification email. Request a new one from the sign-in page.',
+          code: 'VERIFICATION_EMAIL_FAILED',
+        });
+      }
     }
 
     res.status(201).json({
@@ -165,9 +229,41 @@ const verifyEmail = async (req, res) => {
   }
 };
 
+const resendVerification = async (req, res) => {
+  const generic = { message: 'If this account is waiting for verification, a new email has been sent.' };
+  try {
+    const { email } = req.body;
+    if (!email) {
+      return res.status(400).json({ error: 'Email is required' });
+    }
+    const user = await getAuthRepository().findUserByUsernameOrEmail(email);
+    const isOwnerAwaitingVerification =
+      user && user.email && !user.email_verified_at && normalizeRole(user.role) === ROLES.TENANT_ADMIN;
+    if (isOwnerAwaitingVerification) {
+      const rawVerifyToken = tokenService.generateSecureToken();
+      await getAuthRepository().createVerificationToken(user.id, rawVerifyToken, user.tenant_id);
+      const verifyUrl = `${process.env.APP_URL || 'http://localhost:3000'}/verify-email?token=${rawVerifyToken}`;
+      if (authConfig.exposeDevTokens) {
+        console.log(`[DEV] Email verification link: ${verifyUrl}`);
+      }
+      if (mailer.isConfigured()) {
+        try {
+          await mailer.sendVerificationEmail({ to: user.email, name: user.full_name, url: verifyUrl });
+        } catch (mailError) {
+          console.error('Verification email failed:', mailError.message);
+        }
+      }
+    }
+    res.json(generic);
+  } catch (error) {
+    console.error('Resend verification error:', error);
+    res.status(500).json({ error: 'Server error' });
+  }
+};
+
 const login = async (req, res) => {
   try {
-    const { email, password, tenantId } = req.body;
+    const { email, password, tenantId, captchaToken } = req.body;
 
     if (!email || !password) {
       return res.status(400).json({ error: 'Email and password are required' });
@@ -183,11 +279,17 @@ const login = async (req, res) => {
       return res.status(403).json({ error: blockReason });
     }
 
-    if (!user.password) {
+    const challenge = await loginChallengeFailure(user, captchaToken, process.env, { mobile: isMobileClient(req) });
+    if (challenge) {
+      return res.status(400).json(challenge);
+    }
+
+    const credentials = await getAuthRepository().findUserWithPassword(user.id, user.tenant_id);
+    if (!credentials?.password) {
       return res.status(401).json({ error: 'Invalid credentials' });
     }
 
-    const isValid = await bcrypt.compare(password, user.password);
+    const isValid = await bcrypt.compare(password, credentials.password);
     if (!isValid) {
       await getAuthRepository().recordFailedLogin(user.id);
       await logAuthEvent({
@@ -196,7 +298,10 @@ const login = async (req, res) => {
         eventType: 'LOGIN_FAILED',
         ...clientMeta(req),
       });
-      return res.status(401).json({ error: 'Invalid credentials' });
+      return res.status(401).json({
+        error: 'Invalid credentials',
+        ...(needsCaptcha((user.failed_login_attempts || 0) + 1) ? { captchaRequired: true } : {}),
+      });
     }
 
     await getAuthRepository().clearFailedLogins(user.id);
@@ -224,7 +329,7 @@ const login = async (req, res) => {
 
 const loginPin = async (req, res) => {
   try {
-    const { email, pin, tenantId, branchId } = req.body;
+    const { email, pin, tenantId, branchId, captchaToken } = req.body;
     if (!email || !pin) {
       return res.status(400).json({ error: 'Email and PIN are required' });
     }
@@ -239,10 +344,19 @@ const loginPin = async (req, res) => {
       return res.status(403).json({ error: blockReason });
     }
 
-    const pinOk = await tokenService.comparePin(pin, user.pin_hash);
+    const challenge = await loginChallengeFailure(user, captchaToken, process.env, { mobile: isMobileClient(req) });
+    if (challenge) {
+      return res.status(400).json(challenge);
+    }
+
+    const credentials = await getAuthRepository().findUserWithPassword(user.id, user.tenant_id);
+    const pinOk = await tokenService.comparePin(pin, credentials?.pin_hash);
     if (!pinOk) {
       await getAuthRepository().recordFailedLogin(user.id);
-      return res.status(401).json({ error: 'Invalid PIN' });
+      return res.status(401).json({
+        error: 'Invalid PIN',
+        ...(needsCaptcha((user.failed_login_attempts || 0) + 1) ? { captchaRequired: true } : {}),
+      });
     }
 
     await getAuthRepository().clearFailedLogins(user.id);
@@ -293,6 +407,14 @@ const refresh = async (req, res) => {
       return res.status(403).json({ error: blockReason });
     }
 
+    // Belt and braces for a refresh that was in flight while the password changed.
+    if (
+      user.password_changed_at &&
+      new Date(stored.created_at || stored.createdAt) < new Date(user.password_changed_at)
+    ) {
+      return res.status(401).json({ error: 'Refresh token revoked or expired' });
+    }
+
     await tokenService.revokeRefreshToken(refreshToken);
     const trial = user.tenant_id ? await getAuthRepository().getTrialForTenant(user.tenant_id) : null;
     const tokens = await issueTokenPair(user, req, trial?.ends_at);
@@ -329,9 +451,13 @@ const logout = async (req, res) => {
 
 const forgotPassword = async (req, res) => {
   try {
-    const { email } = req.body;
+    const { email, captchaToken } = req.body;
     if (!email) {
       return res.status(400).json({ error: 'Email is required' });
+    }
+
+    if (!(await verifyCaptcha(captchaToken))) {
+      return res.status(400).json({ error: 'CAPTCHA verification failed' });
     }
 
     const user = await getAuthRepository().findUserByUsernameOrEmail(email);
@@ -341,6 +467,16 @@ const forgotPassword = async (req, res) => {
       const resetUrl = `${process.env.APP_URL || 'http://localhost:3000'}/reset-password?token=${rawToken}`;
       if (authConfig.exposeDevTokens) {
         console.log(`[DEV] Password reset link: ${resetUrl}`);
+      }
+      if (mailer.isConfigured()) {
+        try {
+          await mailer.sendPasswordResetEmail({ to: user.email, name: user.full_name, url: resetUrl });
+        } catch (mailError) {
+          // Same response either way, so the endpoint cannot be used to learn which emails exist.
+          console.error('Password reset email failed:', mailError.message);
+        }
+      } else if (!authConfig.exposeDevTokens) {
+        console.error('Password reset requested but SMTP_HOST is not configured; no email was sent.');
       }
       await logAuthEvent({
         tenantId: user.tenant_id,
@@ -378,6 +514,7 @@ const resetPassword = async (req, res) => {
     }
 
     const hash = await bcrypt.hash(newPassword, authConfig.bcryptRounds);
+    // updatePassword also revokes every refresh token for this user.
     await getAuthRepository().updatePassword(row.user_id, hash);
 
     await logAuthEvent({
@@ -389,6 +526,33 @@ const resetPassword = async (req, res) => {
     res.json({ message: 'Password reset successfully. You can sign in with your new password.' });
   } catch (error) {
     console.error('Reset password error:', error);
+    res.status(500).json({ error: 'Server error' });
+  }
+};
+
+const setPin = async (req, res) => {
+  try {
+    const problem = pinProblem(req.body?.pin);
+    if (problem) {
+      return res.status(400).json({ error: problem });
+    }
+
+    const user = await getAuthRepository().findUserWithPassword(req.user.id, req.user.tenantId);
+    if (!user) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    const role = normalizeRole(user.role);
+    if (role !== ROLES.TENANT_ADMIN) {
+      return res.status(403).json({ error: 'Only a store admin can add the tenant PIN' });
+    }
+    if (user.pin_hash) {
+      return res.status(409).json({ error: 'A PIN is already set' });
+    }
+
+    await getAuthRepository().setUserPin(user.id, await tokenService.hashPin(req.body.pin));
+    res.json({ hasPin: true });
+  } catch (error) {
+    console.error('Set PIN error:', error);
     res.status(500).json({ error: 'Server error' });
   }
 };
@@ -433,7 +597,17 @@ const changePassword = async (req, res) => {
       ...clientMeta(req),
     });
 
-    res.json({ message: 'Password updated successfully' });
+    // Every other session was just signed out. Hand this device a fresh pair so the
+    // person who changed the password is not logged out with the rest.
+    const trial = user.tenant_id ? await getAuthRepository().getTrialForTenant(user.tenant_id) : null;
+    const tokens = await issueTokenPair(user, req, trial?.ends_at);
+
+    res.json({
+      message: 'Password updated successfully',
+      token: tokens.accessToken,
+      accessToken: tokens.accessToken,
+      refreshToken: tokens.refreshToken,
+    });
   } catch (error) {
     console.error('Change password error:', error);
     res.status(500).json({ error: 'Server error' });
@@ -460,8 +634,20 @@ const revokeSession = async (req, res) => {
 
 const listBranches = async (req, res) => {
   try {
-    const tenantId = req.query.tenantId;
-    if (!tenantId) {
+    const isPlatform = userHasAnyPermission(req.user?.permissions, [PERMISSIONS.PLATFORM_MANAGE]);
+    const ownTenant = req.user?.tenantId;
+    const requested = req.query.tenantId;
+
+    let tenantId = ownTenant;
+    if (isPlatform) {
+      if (requested == null || requested === '') {
+        return res.status(400).json({ error: 'tenantId is required for branch listing' });
+      }
+      tenantId = requested;
+    } else if (requested != null && requested !== '' && String(requested) !== String(ownTenant)) {
+      return res.status(403).json({ error: 'You can only list branches of your own shop' });
+    }
+    if (tenantId == null || tenantId === '') {
       return res.status(400).json({ error: 'tenantId is required for branch listing' });
     }
     const branches = await getAuthRepository().listBranchesForTenant(tenantId);
@@ -474,6 +660,7 @@ const listBranches = async (req, res) => {
 module.exports = {
   register,
   verifyEmail,
+  resendVerification,
   login,
   loginPin,
   refresh,
@@ -481,6 +668,7 @@ module.exports = {
   forgotPassword,
   resetPassword,
   getProfile,
+  setPin,
   changePassword,
   listSessions,
   revokeSession,

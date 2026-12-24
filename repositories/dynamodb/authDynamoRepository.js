@@ -12,6 +12,8 @@ const { ROLES } = require('../../config/permissions');
 const ENTITY = require('../entityTypes');
 const BaseDynamoRepository = require('./baseDynamoRepository');
 const { usernameFromEmail, normalizeEmail } = require('../../utils/staffUsername');
+const { readBusinessType, sanitizeAddons, normalizeStoredType } = require('../../config/businessTypes');
+const { readVenueType, normalizeStoredVenue } = require('../../config/venueTypes');
 
 const PLATFORM_TENANT = 0;
 const META_SK = 'METADATA';
@@ -138,6 +140,11 @@ class AuthDynamoRepository {
       name: res.Item.name,
       slug: res.Item.slug,
       status: res.Item.status,
+      business_type: normalizeStoredType(res.Item.business_type),
+      venue_type: normalizeStoredType(res.Item.business_type) === 'booking'
+        ? normalizeStoredVenue(res.Item.venue_type)
+        : null,
+      enabled_modules: sanitizeAddons(res.Item.enabled_modules),
     };
   }
 
@@ -189,6 +196,7 @@ class AuthDynamoRepository {
     return slug;
   }
 
+  // Public user. Password and PIN hashes are attached only by findUserWithPassword.
   _normalizeUser(item) {
     if (!item) return null;
     const id = item.entityId || item.id;
@@ -198,8 +206,6 @@ class AuthDynamoRepository {
       branch_id: item.branch_id ?? item.branchId,
       username: item.username,
       email: item.email,
-      password: item.password ?? item.password_hash ?? item.passwordHash,
-      pin_hash: item.pin_hash ?? item.pinHash,
       full_name: item.full_name ?? item.fullName,
       role: item.role,
       is_active: item.is_active ?? item.isActive,
@@ -209,6 +215,17 @@ class AuthDynamoRepository {
       deleted_at: item.deleted_at ?? item.deletedAt,
       created_at: item.created_at ?? item.createdAt,
       updated_at: item.updated_at ?? item.updatedAt,
+    };
+  }
+
+  _withCredentials(item) {
+    const user = this._normalizeUser(item);
+    if (!user) return null;
+    return {
+      ...user,
+      password: item.password ?? item.password_hash ?? item.passwordHash ?? null,
+      pin_hash: item.pin_hash ?? item.pinHash ?? null,
+      password_changed_at: item.password_changed_at ?? null,
     };
   }
 
@@ -241,7 +258,8 @@ class AuthDynamoRepository {
       });
       return users[0] ? this._normalizeUser(users[0]) : null;
     }
-    return this.findUserWithPassword(ref.userId, ref.tenantId);
+    const full = await this.users.getById(ref.tenantId, ref.userId);
+    return full && !full.deleted_at ? this._normalizeUser(full) : null;
   }
 
   async findUserById(id, tenantIdHint = null) {
@@ -266,13 +284,13 @@ class AuthDynamoRepository {
   async findUserWithPassword(id, tenantIdHint = null) {
     if (tenantIdHint != null) {
       const full = await this.users.getById(tenantIdHint, id);
-      return full && !full.deleted_at ? this._normalizeUser(full) : null;
+      return full && !full.deleted_at ? this._withCredentials(full) : null;
     }
     const user = await this.findUserById(id);
     if (!user) return null;
     const tenantId = user.tenant_id ?? PLATFORM_TENANT;
     const full = await this.users.getById(tenantId, id);
-    return full ? this._normalizeUser(full) : user;
+    return full ? this._withCredentials(full) : user;
   }
 
   async getTrialForTenant(tenantId) {
@@ -310,7 +328,21 @@ class AuthDynamoRepository {
     return new Date(trial.ends_at) < new Date();
   }
 
-  async registerTenantOwner({ businessName, fullName, email, username, passwordHash, phone, countryCode }) {
+  async registerTenantOwner({
+    businessName,
+    fullName,
+    email,
+    username,
+    passwordHash,
+    phone,
+    countryCode,
+    businessType,
+    venueType,
+    enabledModules,
+  }) {
+    const business_type = readBusinessType(businessType);
+    const venue_type = readVenueType(venueType, business_type);
+    const enabled_modules = sanitizeAddons(enabledModules);
     const slug = await this.uniqueSlug(businessName || email);
     const ownerEmail = normalizeEmail(email);
     const ownerUsername =
@@ -332,6 +364,9 @@ class AuthDynamoRepository {
           name: businessName || 'My Store',
           slug,
           status: 'active',
+          business_type,
+          venue_type,
+          enabled_modules,
           tenantId,
         },
       })
@@ -403,12 +438,14 @@ class AuthDynamoRepository {
           name: businessName || 'My Store',
           slug,
           status: 'active',
+          business_type,
+          venue_type,
           createdAt: new Date().toISOString(),
         },
       })
     );
 
-    return { tenantId, branchId, userId, trialEndsAt: endsAt.toISOString() };
+    return { tenantId, branchId, userId, trialEndsAt: endsAt.toISOString(), businessType: business_type, venueType: venue_type };
   }
 
   async _resolveTenantIdForUser(userId) {
@@ -558,9 +595,26 @@ class AuthDynamoRepository {
     const tenantId = user.tenant_id ?? PLATFORM_TENANT;
     await this.users.update(tenantId, userId, {
       password: passwordHash,
+      password_changed_at: new Date().toISOString(),
       failed_login_attempts: 0,
       locked_until: null,
     });
+    // A new password ends every session. A stolen refresh token must not outlive the reset.
+    await this.revokeAllRefreshTokens(userId);
+  }
+
+  async revokeAllRefreshTokens(userId) {
+    const user = await this.findUserWithPassword(userId);
+    if (!user) return 0;
+    const tenantId = user.tenant_id ?? PLATFORM_TENANT;
+    const open = await this.refreshTokens.queryByTenant(tenantId, {
+      filter: (t) => String(t.user_id) === String(userId) && !t.revoked_at,
+    });
+    const revokedAt = new Date().toISOString();
+    await Promise.all(
+      open.map((token) => this.refreshTokens.update(tenantId, token.id, { revoked_at: revokedAt }))
+    );
+    return open.length;
   }
 
   async recordFailedLogin(userId) {
@@ -600,7 +654,7 @@ class AuthDynamoRepository {
     return (
       !u.deleted_at &&
       this._matchesIdentity(u, identifier) &&
-      u.role === ROLES.TELLER &&
+      (u.role === ROLES.TELLER || u.role === ROLES.TENANT_ADMIN) &&
       (u.is_active === 1 || u.is_active === true) &&
       u.email_verified_at &&
       u.pin_hash &&
@@ -764,7 +818,7 @@ class AuthDynamoRepository {
       email: nextEmail,
       role: role ?? user.role,
       full_name: fullName ?? user.full_name,
-      branch_id: branchId !== undefined ? branchId : user.branch_id,
+      branch_id: (branchId !== undefined ? branchId : user.branch_id) ?? null,
     };
     if (pinHash !== undefined) data.pin_hash = pinHash;
     await this.users.update(tenantId, id, data);

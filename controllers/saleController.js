@@ -1,19 +1,14 @@
-const path = require('path');
-const fs = require('fs');
 const orderService = require('../services/orderService');
 const customerService = require('../services/customerService');
 const { resolveTenantId } = require('../utils/tenant');
+const { parseMineRange } = require('../utils/tellerSales');
 const { validateDistinctCustomerAndWitness, validateNicNumbers, normalizeNic } = require('../utils/installmentValidation');
-
-const saveImage = (base64Data, folder, filename) => {
-  if (!base64Data) return null;
-  const uploadsDir = path.join(__dirname, '../uploads', folder);
-  if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
-  const base64Image = base64Data.split(';base64,').pop();
-  const filePath = path.join(uploadsDir, filename);
-  fs.writeFileSync(filePath, base64Image, { encoding: 'base64' });
-  return `/uploads/${folder}/${filename}`;
-};
+const { parseInstallmentLines } = require('../utils/installmentLines');
+const { parseCashSaleBody } = require('../utils/cashSaleLines');
+const { buildDiscountReport } = require('../utils/discountPolicy');
+const { buildRefundReport } = require('../utils/refundPolicy');
+const { authorizeReturn } = require('../services/refundApprovalService');
+const activityLog = require('../services/activityLogService');
 
 const handleSaleError = (res, error) => {
   if (error.status) {
@@ -28,23 +23,35 @@ const handleSaleError = (res, error) => {
 
 const processCashSale = async (req, res) => {
   try {
-    const { itemId, quantity, orderNumber, customerPhone } = req.body;
-    if (!itemId || !quantity || quantity <= 0) {
-      return res.status(400).json({ error: 'Valid itemId and quantity are required' });
-    }
+    const { orderNumber, customerPhone } = req.body;
+    const { lines, idempotencyKey } = parseCashSaleBody(req.body);
     const tenantId = resolveTenantId(req);
     const member = customerPhone
       ? await customerService.lookupByPhone(tenantId, customerPhone)
       : null;
     const sale = await orderService.processCashSale(tenantId, req.user, {
-      itemId,
-      quantity,
+      lines,
       orderNumber,
+      idempotencyKey,
       customerId: member?.id || null,
       customerName: member?.name || null,
       customerPhone: member?.phone || null,
+      shipping: req.body.shipping,
+      shippingPercent: req.body.shippingPercent,
+      discount: req.body.discount,
+      discountPercent: req.body.discountPercent,
+      discountReason: req.body.discountReason,
+      managerPin: req.body.managerPin,
     });
-    res.status(201).json(sale);
+    if (!sale.replayed) {
+      await activityLog.record(req, {
+        action: activityLog.ACTIONS.ORDER_CREATED,
+        targetId: sale.order_number,
+        targetLabel: sale.order_number,
+        detail: 'cash',
+      });
+    }
+    res.status(sale.replayed ? 200 : 201).json(sale);
   } catch (error) {
     return handleSaleError(res, error);
   }
@@ -52,9 +59,10 @@ const processCashSale = async (req, res) => {
 
 const processInstallmentSale = async (req, res) => {
   try {
-    const { itemId, quantity, customer, witness, downPayment, installmentMonths, orderNumber } = req.body;
+    const { customer, witness, downPayment, installmentMonths, orderNumber } = req.body;
     const includeWitness = req.body.includeWitness !== false;
-    if (!itemId || !quantity || !customer || downPayment === undefined || !installmentMonths) {
+    const lines = parseInstallmentLines(req.body);
+    if (!customer || downPayment === undefined || !installmentMonths) {
       return res.status(400).json({ error: 'All fields are required for installment sale' });
     }
     if (!String(customer.phone || '').trim()) {
@@ -79,8 +87,7 @@ const processInstallmentSale = async (req, res) => {
       tenantId,
       req.user,
       {
-        itemId,
-        quantity,
+        lines,
         customer: {
           ...customer,
           idCardNo: normalizeNic(customer.idCardNo ?? customer.id_card_no),
@@ -93,12 +100,36 @@ const processInstallmentSale = async (req, res) => {
         downPayment,
         installmentMonths,
         orderNumber,
-      },
-      saveImage
+        shipping: req.body.shipping,
+        shippingPercent: req.body.shippingPercent,
+        discount: req.body.discount,
+        discountPercent: req.body.discountPercent,
+        discountReason: req.body.discountReason,
+        managerPin: req.body.managerPin,
+      }
     );
+    const createdOrderNumber = result.order_number || result.sale?.order_number || result.sales?.[0]?.order_number || orderNumber;
+    await activityLog.record(req, {
+      action: activityLog.ACTIONS.ORDER_CREATED,
+      targetId: createdOrderNumber,
+      targetLabel: createdOrderNumber,
+      detail: 'installment',
+    });
     res.status(201).json(result);
   } catch (error) {
     return handleSaleError(res, error);
+  }
+};
+
+const getDiscountReport = async (req, res) => {
+  try {
+    const sales = await orderService.getAll(resolveTenantId(req));
+    const report = buildDiscountReport(sales, { from: req.query.from, to: req.query.to });
+    if (report.error) return res.status(400).json({ error: report.error });
+    res.json(report);
+  } catch (error) {
+    console.error('Discount report error:', error);
+    res.status(500).json({ error: 'Server error' });
   }
 };
 
@@ -141,6 +172,17 @@ const getRecentSales = async (req, res) => {
   }
 };
 
+const getMySales = async (req, res) => {
+  try {
+    const range = parseMineRange(req.query.from, req.query.to);
+    if (!range.ok) return res.status(400).json({ error: range.error });
+    const sales = await orderService.getMine(resolveTenantId(req), req.user.id, range);
+    res.json(sales);
+  } catch (error) {
+    res.status(500).json({ error: 'Server error' });
+  }
+};
+
 const getSalesByDateRange = async (req, res) => {
   try {
     const { startDate, endDate } = req.query;
@@ -163,6 +205,7 @@ const getDailySummary = async (req, res) => {
         total_sales: 0,
         total_revenue: 0,
         total_profit: 0,
+        total_expenses: 0,
         total_items_sold: 0,
       }
     );
@@ -174,7 +217,7 @@ const getDailySummary = async (req, res) => {
 const getWeeklySummary = async (req, res) => {
   try {
     const summary = await orderService.getWeeklySummary(resolveTenantId(req), req.user);
-    res.json(summary || { total_sales: 0, total_revenue: 0, total_profit: 0, total_items_sold: 0 });
+    res.json(summary || { total_sales: 0, total_revenue: 0, total_profit: 0, total_expenses: 0, total_items_sold: 0 });
   } catch (error) {
     res.status(500).json({ error: 'Server error' });
   }
@@ -183,7 +226,7 @@ const getWeeklySummary = async (req, res) => {
 const getMonthlySummary = async (req, res) => {
   try {
     const summary = await orderService.getMonthlySummary(resolveTenantId(req), req.user);
-    res.json(summary || { total_sales: 0, total_revenue: 0, total_profit: 0, total_items_sold: 0 });
+    res.json(summary || { total_sales: 0, total_revenue: 0, total_profit: 0, total_expenses: 0, total_items_sold: 0 });
   } catch (error) {
     res.status(500).json({ error: 'Server error' });
   }
@@ -192,7 +235,7 @@ const getMonthlySummary = async (req, res) => {
 const getOverallSummary = async (req, res) => {
   try {
     const summary = await orderService.getOverallSummary(resolveTenantId(req));
-    res.json(summary || { total_sales: 0, total_revenue: 0, total_profit: 0, total_items_sold: 0 });
+    res.json(summary || { total_sales: 0, total_revenue: 0, total_profit: 0, total_expenses: 0, total_items_sold: 0 });
   } catch (error) {
     res.status(500).json({ error: 'Server error' });
   }
@@ -208,6 +251,7 @@ const getSummaryByRange = async (req, res) => {
         total_revenue: 0,
         total_purchase: 0,
         total_profit: 0,
+        total_expenses: 0,
         total_items_sold: 0,
       }
     );
@@ -245,17 +289,53 @@ const listReturns = async (req, res) => {
   }
 };
 
+const getRefundReport = async (req, res) => {
+  try {
+    const returns = await orderService.listReturns(resolveTenantId(req));
+    const report = buildRefundReport(returns, { from: req.query.from, to: req.query.to });
+    if (report.error) return res.status(400).json({ error: report.error });
+    res.json(report);
+  } catch (error) {
+    console.error('Refund report error:', error);
+    res.status(500).json({ error: 'Server error' });
+  }
+};
+
 const processReturn = async (req, res) => {
   try {
-    const { orderNumber, lines, reason, returnType } = req.body;
+    const { orderNumber, lines, reason, returnType, managerPin, salesReceiptId, warrantyMonths } = req.body;
     if (!orderNumber || !Array.isArray(lines) || !lines.length) {
       return res.status(400).json({ error: 'orderNumber and at least one return line are required' });
     }
-    const result = await orderService.processReturn(resolveTenantId(req), req.user, {
+    const tenantId = resolveTenantId(req);
+    const decision = await authorizeReturn({
+      tenantId,
+      user: req.user,
       orderNumber,
       lines,
       reason,
       returnType,
+      managerPin,
+      salesReceiptId,
+      warrantyMonths,
+    });
+    const result = await orderService.processReturn(tenantId, req.user, {
+      orderNumber,
+      lines,
+      reason: decision.reason,
+      returnType: decision.returnType,
+      approval: {
+        approvedBy: decision.approverId,
+        approverName: decision.approverName,
+        warrantyMonths: decision.warrantyMonths,
+        salesReceiptId: decision.salesReceiptId,
+      },
+    });
+    await activityLog.record(req, {
+      action: activityLog.ACTIONS.RETURN_CREATED,
+      targetId: result.return_number || result.id,
+      targetLabel: result.order_number || orderNumber,
+      detail: result.return_type,
     });
     res.status(201).json(result);
   } catch (error) {
@@ -266,10 +346,12 @@ const processReturn = async (req, res) => {
 module.exports = {
   processCashSale,
   processInstallmentSale,
+  getDiscountReport,
   getTopProducts,
   getAllSales,
   getTodaySales,
   getRecentSales,
+  getMySales,
   getSalesByDateRange,
   getDailySummary,
   getWeeklySummary,
@@ -279,5 +361,6 @@ module.exports = {
   getSalesTrend,
   getOrderByNumber,
   listReturns,
+  getRefundReport,
   processReturn,
 };

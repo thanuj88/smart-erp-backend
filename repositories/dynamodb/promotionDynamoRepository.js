@@ -1,7 +1,7 @@
 const BaseDynamoRepository = require('./baseDynamoRepository');
 const ENTITY = require('../entityTypes');
 
-const APPLIES_TO = new Set(['all', 'categories', 'items']);
+const APPLIES_TO = new Set(['all', 'categories', 'items', 'packages']);
 
 const toIdList = (value) => {
   if (!Array.isArray(value)) return [];
@@ -19,6 +19,7 @@ const normalizePayload = (data = {}, existing = {}) => {
     applies_to: appliesTo,
     category_ids: appliesTo === 'categories' ? toIdList(data.category_ids ?? existing.category_ids) : [],
     item_ids: appliesTo === 'items' ? toIdList(data.item_ids ?? existing.item_ids) : [],
+    package_ids: appliesTo === 'packages' ? toIdList(data.package_ids ?? existing.package_ids) : [],
     active: data.active != null ? Boolean(data.active) : existing.active !== false,
     tenant_id: data.tenant_id ?? existing.tenant_id,
   };
