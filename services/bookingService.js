@@ -23,6 +23,7 @@ const { holdUntil, randomCheckinCode, allCheckinCodes, isHeld } = require('../ut
 const { matchApprover, PIN_REJECTED, DEFAULT_DISCOUNT_LIMITS } = require('../utils/discountPolicy');
 const tenantSettingsService = require('./tenantSettingsService');
 const { cancelChargeRequired } = require('../utils/cancelGrace');
+const { packageSoldOnResource } = require('../utils/packageResources');
 const customerService = require('./customerService');
 const bcrypt = require('bcryptjs');
 
@@ -440,9 +441,10 @@ async function createBooking(tenantId, input, now = new Date()) {
   const eventBooking = input.eventBooking === true || input.event_booking === true;
   const pkg = activePackage(setup.packages, input.packageId || input.package_id);
   const linked = (pkg.resource_ids || []).map(String);
-  const requestedResource = input.resourceId || input.resource_id || linked[0] || '';
+  const liveLinked = linked.find((id) => setup.resources.some((item) => String(item.id) === id));
+  const requestedResource = input.resourceId || input.resource_id || liveLinked || '';
   const resource = activeResource(setup.resources, requestedResource, { allowInactive: walkIn });
-  if (linked.length && !linked.includes(String(resource.id))) {
+  if (!packageSoldOnResource(pkg, resource.id, setup.resources)) {
     throw bad('This package is not sold on that resource');
   }
 

@@ -1,5 +1,7 @@
 const resourceRepository = require('../repositories/dynamodb/resourceDynamoRepository');
+const packageRepository = require('../repositories/dynamodb/packageDynamoRepository');
 const bookingRepository = require('../repositories/dynamodb/bookingDynamoRepository');
+const { resourceIdsAfterRemoval } = require('../utils/packageResources');
 const { resolveTenantId } = require('../utils/tenant');
 const { normalizeOpeningHours } = require('../utils/bookingSlots');
 const { getAuthRepository } = require('../repositories/factory');
@@ -98,6 +100,18 @@ exports.remove = async (req, res) => {
     const bookings = await bookingRepository.list(tenantId);
     if (hasOpenBooking(bookings, existing.id)) {
       return res.status(400).json({ error: 'This resource still has a booking' });
+    }
+    const [packages, resources] = await Promise.all([
+      packageRepository.getAll(tenantId),
+      resourceRepository.getAll(tenantId),
+    ]);
+    const remaining = resources
+      .filter((resource) => String(resource.id) !== String(existing.id) && resource.is_active !== false)
+      .map((resource) => String(resource.id));
+    for (const pkg of packages) {
+      const next = resourceIdsAfterRemoval(pkg, existing.id, remaining);
+      if (!next) continue;
+      await packageRepository.update(tenantId, pkg.id, { resource_ids: next });
     }
     await resourceRepository.delete(tenantId, req.params.id);
     res.json({ message: 'Resource deleted' });

@@ -61,3 +61,29 @@ test('extra people are added to the base price', () => {
   assert.equal(priced.extraPeople, 2);
   assert.equal(priced.charge, 16);
 });
+
+test('a second person is charged the package price when no extra-person rate is set', () => {
+  const priced = priceSession({
+    ...playArea,
+    people: 2,
+    includedPeople: 1,
+    pricePerExtraPerson: 0,
+    checkedOutAt: '2026-12-13T14:30:00Z',
+  });
+  assert.equal(priced.extraPeople, 1);
+  assert.equal(priced.extraPeopleAmount, 10);
+  assert.equal(priced.charge, 20);
+});
+
+test('people within the included count still pay only the package price', () => {
+  const priced = priceSession({
+    ...playArea,
+    basePrice: 200,
+    people: 2,
+    includedPeople: 10,
+    pricePerExtraPerson: 0,
+    checkedOutAt: '2026-12-13T14:30:00Z',
+  });
+  assert.equal(priced.extraPeople, 0);
+  assert.equal(priced.charge, 200);
+});
