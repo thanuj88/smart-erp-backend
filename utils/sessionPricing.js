@@ -2,9 +2,13 @@
  * Session charge for a booking shop. Copied to the web and mobile clients.
  *
  * charge = base_price
- *        + extra_people × price_per_extra_person
+ *        + extra_people × extra-person rate
  *        + manual extensions × extension_price
  *        + overtime_blocks × extension_price
+ *
+ * extra-person rate is price_per_extra_person when that is above zero.
+ * Otherwise each extra person is charged base_price / included_people,
+ * so a $10 package for 1 person costs $20 for 2 people.
  *
  * overtime_minutes = max(0, checked_out_at − planned_end − grace_minutes)
  * overtime_blocks  = ceil(overtime_minutes / extension_minutes)
@@ -14,6 +18,13 @@
 
 function roundMoney(value) {
   return Math.round((Number(value) || 0) * 100) / 100;
+}
+
+function extraPersonRate(basePrice, includedPeople, pricePerExtraPerson) {
+  const setRate = roundMoney(pricePerExtraPerson);
+  if (setRate > 0) return setRate;
+  const included = Math.max(1, Math.floor(Number(includedPeople) || 1));
+  return roundMoney((Number(basePrice) || 0) / included);
 }
 
 function instantMs(value) {
@@ -35,7 +46,7 @@ function priceSession({
   manualExtensions = 0,
 } = {}) {
   const base = roundMoney(basePrice);
-  const extraRate = roundMoney(pricePerExtraPerson);
+  const extraRate = extraPersonRate(base, includedPeople, pricePerExtraPerson);
   const blockPrice = roundMoney(extensionPrice);
   const extraPeople = Math.max(0, Math.floor(Number(people) || 0) - Math.floor(Number(includedPeople) || 0));
   const manual = Math.max(0, Math.floor(Number(manualExtensions) || 0));
@@ -71,4 +82,4 @@ function priceSession({
   };
 }
 
-module.exports = { roundMoney, priceSession };
+module.exports = { roundMoney, priceSession, extraPersonRate };
