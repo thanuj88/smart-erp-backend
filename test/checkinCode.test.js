@@ -80,6 +80,7 @@ test('a walk-in check-in stores a tag that is held for four hours', async () => 
   );
 
   assert.match(booking.checkin_code, CODE_PATTERN);
+  assert.equal(booking.walk_in, true);
   assert.equal(booking.checkin_code_until, '2026-12-22T14:00:00.000Z');
   assert.equal(claimed.length, 1);
   assert.equal(claimed[0].code, booking.checkin_code);
@@ -97,6 +98,7 @@ test('a reserved booking gets its tag when it is checked in', async () => {
     extensions: [],
     people: 1,
     capacity: 4,
+    starts_at: '2026-12-22T12:00:00+02:00',
   }));
   mock.method(bookingRepository, 'claimCheckinCode', async () => true);
   mock.method(bookingRepository, 'replaceSlots', async (_tenant, booking, data) => ({ ...booking, ...data }));
@@ -108,6 +110,36 @@ test('a reserved booking gets its tag when it is checked in', async () => {
     new Date('2026-12-22T10:00:00.000Z')
   );
   assert.match(checked.checkin_code, CODE_PATTERN);
+  assert.equal(checked.status, 'checked_in');
+});
+
+test('a booked guest can check in 30 minutes before the booking time', async () => {
+  mock.method(bookingRepository, 'getById', async () => ({
+    id: 'b1',
+    status: 'reserved',
+    resource_id: 'r1',
+    booking_mode: 'exclusive',
+    slot_minutes: 30,
+    base_minutes: 60,
+    extension_minutes: 30,
+    extensions: [],
+    people: 1,
+    capacity: 4,
+    starts_at: '2026-12-22T12:00:00+02:00',
+  }));
+  mock.method(bookingRepository, 'claimCheckinCode', async () => true);
+  mock.method(bookingRepository, 'replaceSlots', async (_tenant, booking, data) => ({ ...booking, ...data }));
+
+  await assert.rejects(
+    bookingService.checkIn(TENANT, 'b1', { starts_at: '2026-12-22T11:29:00+02:00' }, new Date('2026-12-22T09:29:00.000Z')),
+    (error) => error.status === 400 && /30 minutes before/.test(error.message)
+  );
+  const checked = await bookingService.checkIn(
+    TENANT,
+    'b1',
+    { starts_at: '2026-12-22T11:30:00+02:00' },
+    new Date('2026-12-22T09:30:00.000Z')
+  );
   assert.equal(checked.status, 'checked_in');
 });
 
