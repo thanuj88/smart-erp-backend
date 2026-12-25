@@ -5,10 +5,11 @@
   },
   "context": {
     "@aws-cdk/core:defaultCrossStackReferences": "strong",
+    "account": "675499094232",
     "region": "ap-south-1",
     "domainName": "posbright.com",
-    "hostedZoneId": "REPLACE_WITH_ROUTE53_HOSTED_ZONE_ID",
-    "alarmEmail": "REPLACE_WITH_ALERT_EMAIL",
+    "hostedZoneId": "Z021632619SMUEC32O8YF",
+    "alarmEmail": "thanujc@gmail.com",
     "monthlyBudgetUsd": 25,
     "enableGuardDuty": true,
     "createGithubOidcProvider": true,
@@ -21,6 +22,7 @@
     "stages": {
       "prod": {
         "branch": "main",
+        "githubEnvironment": "production",
         "marketingHost": "www.posbright.com",
         "marketingRedirectHosts": ["posbright.com"],
         "appHost": "app.posbright.com",
@@ -30,6 +32,7 @@
       },
       "staging": {
         "branch": "dev",
+        "githubEnvironment": "staging",
         "marketingHost": "staging.posbright.com",
         "marketingRedirectHosts": [],
         "appHost": "app.staging.posbright.com",

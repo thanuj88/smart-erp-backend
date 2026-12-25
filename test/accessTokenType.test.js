@@ -1,11 +1,15 @@
-const { test } = require('node:test');
+const { test, mock } = require('node:test');
 const assert = require('node:assert/strict');
 const jwt = require('jsonwebtoken');
 const express = require('express');
 const { jwtSecret } = require('../config/config');
 const authConfig = require('../config/auth');
 const tokenService = require('../services/tokenService');
+const permissionService = require('../services/permissionService');
 const { authenticate } = require('../middleware/auth');
+
+// These tests are about token types, so the role lookup does not go to the database.
+mock.method(permissionService, 'getPermissionsForRole', async () => []);
 
 const base = { sub: 'u1', id: 'u1', username: 'u', role: 'TELLER', tenantId: 1, permissions: [] };
 

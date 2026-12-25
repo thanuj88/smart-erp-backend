@@ -121,3 +121,14 @@ it('a normal edit with no role, or a real staff role, still works', async () => 
   assert.equal(same.status, 200);
   assert.equal(await currentRole(), 'TELLER');
 });
+
+it('update can set a new password of at least 8 characters', async () => {
+  const short = await put({ password: 'short' });
+  assert.equal(short.status, 400);
+
+  const ok = await put({ password: 'LongPassword1' });
+  assert.equal(ok.status, 200);
+  const stored = await authRepo.findUserWithPassword('staff1', TENANT);
+  assert.ok(stored.password);
+  assert.notEqual(stored.password, 'LongPassword1');
+});

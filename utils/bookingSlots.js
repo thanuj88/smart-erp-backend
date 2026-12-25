@@ -133,7 +133,7 @@ function assertWithinHours(openingHours, startsAt) {
   const day = weekdayKey(wall.date);
   const row = openingHours?.[day];
   if (!row) {
-    throw badRequest('This resource is closed then');
+    throw badRequest('This zone is closed then');
   }
   const label = wallFromInstant(wall.instant, wall.offsetMinutes).label;
   if (label < row.open || label >= row.close) {

@@ -187,6 +187,13 @@ class CustomerService {
     }
     return updated;
   }
+
+  async delete(tenantId, id) {
+    const existing = await this.repo.getById(tenantId, id);
+    if (!existing) return null;
+    await this.repo.delete(tenantId, id);
+    return existing;
+  }
 }
 
 module.exports = new CustomerService();

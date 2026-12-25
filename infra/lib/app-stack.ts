@@ -376,7 +376,7 @@ export class AppStack extends Stack {
         description: `GitHub Actions: upload the ${site.key} site for ${stage.name}`,
         maxSessionDuration: Duration.hours(1),
         assumedBy: githubPrincipal(this.account, [
-          `repo:${config.github.owner}/${site.repo}:ref:refs/heads/${stage.branch}`,
+          `repo:${config.github.owner}/${site.repo}:environment:${stage.githubEnvironment}`,
         ]),
       });
       site.bucket.grantReadWrite(role);

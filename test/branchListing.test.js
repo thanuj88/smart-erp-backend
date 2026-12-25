@@ -17,6 +17,8 @@ before(async () => {
   authRepo = require('../repositories/dynamodb/authDynamoRepository');
   tokenService = require('../services/tokenService');
   const authRoutes = require('../routes/auth');
+  // Permissions come from the role, so the test table needs the role catalog.
+  await require('../services/permissionService').ensureSeeded();
 
   await authRepo.branches.put(7, 'b1', { name: 'Seven Main', code: 'S1', tenant_id: 7 });
   await authRepo.branches.put(8, 'b2', { name: 'Eight Main', code: 'E1', tenant_id: 8 });

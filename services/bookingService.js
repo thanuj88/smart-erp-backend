@@ -16,6 +16,7 @@ const {
   gridMinutes,
   assertWithinHours,
   timestampAtOffset,
+  wallFromInstant,
 } = require('../utils/bookingSlots');
 const { mergeInstallmentLines } = require('../utils/installmentLines');
 const { readAnswers } = require('../utils/packageQuestions');
@@ -175,8 +176,8 @@ async function loadSetup(tenantId) {
 
 function activeResource(resources, id, { allowInactive = false } = {}) {
   const resource = resources.find((item) => String(item.id) === String(id));
-  if (!resource) throw bad('Resource not found', 404);
-  if (!allowInactive && resource.is_active === false) throw bad('This resource is inactive', 400);
+  if (!resource) throw bad('Zone not found', 404);
+  if (!allowInactive && resource.is_active === false) throw bad('This zone is inactive', 400);
   return resource;
 }
 
@@ -282,6 +283,41 @@ async function customerFromInput(tenantId, input) {
   return customer;
 }
 
+function wantsListedCustomer(input) {
+  return input.addCustomer === true || input.add_customer === true;
+}
+
+async function listCustomerFromBooking(tenantId, customer, { walkIn, eventVenue }) {
+  if (!customer.customer_name) {
+    throw bad(walkIn ? 'Guest name is required' : eventVenue ? 'Parent / customer is required' : 'Customer is required');
+  }
+  if (!customer.customer_phone) throw bad('Phone is required');
+  if (customer.customer_id) return customer;
+  try {
+    const created = await customerService.create(tenantId, {
+      name: customer.customer_name,
+      phone: customer.customer_phone,
+    });
+    return {
+      customer_id: String(created.id),
+      customer_name: created.name || customer.customer_name,
+      customer_phone: created.phone || customer.customer_phone,
+    };
+  } catch (error) {
+    if (error.status === 409) {
+      const found = await customerService.lookupByPhone(tenantId, customer.customer_phone);
+      if (found) {
+        return {
+          customer_id: String(found.id),
+          customer_name: found.name || customer.customer_name,
+          customer_phone: found.phone || customer.customer_phone,
+        };
+      }
+    }
+    throw error;
+  }
+}
+
 async function assertEventGap(tenantId, resourceId, startsAt, endsAt, exceptId = null) {
   const start = Date.parse(startsAt);
   const end = Date.parse(endsAt);
@@ -307,9 +343,16 @@ function bookingHoldsWindow(booking, from, to, now, holdLate = true) {
       ? (booking.checked_in_at || booking.starts_at)
       : booking.starts_at
   );
-  const end = Date.parse(booking.planned_ends_at);
+  let end = Date.parse(booking.planned_ends_at);
+  if (booking.status === 'checked_in' && Number.isFinite(now)) {
+    end = Math.max(end, now);
+  }
   if (!Number.isFinite(start) || !Number.isFinite(end)) return false;
   if (start < to && end > from) return true;
+  if (booking.status === 'checked_in' && Number.isFinite(now) && from >= now) {
+    const offset = parseWall(booking.checked_in_at || booking.starts_at).offsetMinutes;
+    if (wallFromInstant(from, offset).date === wallFromInstant(now, offset).date) return true;
+  }
   return holdLate && WAITING_STATUSES.has(booking.status) && start <= now && from <= now && to > now;
 }
 
@@ -445,7 +488,7 @@ async function createBooking(tenantId, input, now = new Date()) {
   const requestedResource = input.resourceId || input.resource_id || liveLinked || '';
   const resource = activeResource(setup.resources, requestedResource, { allowInactive: walkIn });
   if (!packageSoldOnResource(pkg, resource.id, setup.resources)) {
-    throw bad('This package is not sold on that resource');
+    throw bad('This package is not sold on that zone');
   }
 
   const childCount = input.childCount ?? input.child_count;
@@ -456,7 +499,7 @@ async function createBooking(tenantId, input, now = new Date()) {
   const people = asWhole(countedPeople ?? input.people ?? pkg.included_people ?? 1, 'people', 1);
   const capacity = Number(resource.capacity) || people;
   if (people > capacity) {
-    throw bad('This resource cannot take that many people');
+    throw bad('This zone cannot take that many people');
   }
   const venueType = eventBooking
     ? (await getAuthRepository().getTenantMeta(tenantId))?.venue_type
@@ -472,6 +515,9 @@ async function createBooking(tenantId, input, now = new Date()) {
   const startsAt = input.startsAt || input.starts_at;
   if (!startsAt) throw bad('starts_at is required');
   parseWall(startsAt);
+  if (!walkIn && Date.parse(startsAt) < now.getTime()) {
+    throw bad('Choose a date and time that have not passed');
+  }
   if (!walkIn) assertWithinHours(resource.opening_hours, startsAt);
 
   const plannedEndsAt = addMinutes(startsAt, pkg.base_minutes);
@@ -489,7 +535,10 @@ async function createBooking(tenantId, input, now = new Date()) {
   await releaseClosedSlots(tenantId);
   await assertWindowCapacity(tenantId, resource, startsAt, plannedEndsAt, slotPeople, now, walkIn);
 
-  const customer = await customerFromInput(tenantId, input);
+  let customer = await customerFromInput(tenantId, input);
+  if (wantsListedCustomer(input)) {
+    customer = await listCustomerFromBooking(tenantId, customer, { walkIn, eventVenue });
+  }
   const childName = textField(input.childName || input.child_name, 80);
   const agreedPrice = asMoney(
     input.agreedPrice ?? input.agreed_price ?? pkg.base_price ?? 0,
@@ -555,6 +604,7 @@ async function createBooking(tenantId, input, now = new Date()) {
     notes: input.notes ? String(input.notes).slice(0, 500) : null,
     answers,
     checked_in_at: walkIn ? startsAt : null,
+    walk_in: walkIn,
     checked_out_at: null,
     extensions: [],
     suppressed_auto_blocks: 0,
@@ -593,9 +643,15 @@ async function requireOpen(tenantId, id) {
   return booking;
 }
 
+const CHECKIN_EARLY_MS = 30 * 60 * 1000;
+
 async function checkIn(tenantId, id, input, now = new Date()) {
   const booking = await requireOpen(tenantId, id);
   if (!WAITING_STATUSES.has(booking.status)) throw bad('Only a reserved booking can be checked in');
+  const bookedStart = Date.parse(booking.starts_at);
+  if (Number.isFinite(bookedStart) && now.getTime() < bookedStart - CHECKIN_EARLY_MS) {
+    throw bad('Check-in opens 30 minutes before the booking time');
+  }
   const at = input?.startsAt || input?.starts_at;
   if (!at) throw bad('starts_at is required');
   parseWall(at);
