@@ -1,4 +1,4 @@
-const { test } = require('node:test');
+const { test, mock } = require('node:test');
 const assert = require('node:assert/strict');
 const express = require('express');
 const {
@@ -9,6 +9,10 @@ const {
 } = require('../config/http');
 const { authenticate } = require('../middleware/auth');
 const tokenService = require('../services/tokenService');
+const permissionService = require('../services/permissionService');
+
+// These tests are about CORS and body limits, so the role lookup does not go to the database.
+mock.method(permissionService, 'getPermissionsForRole', async () => ['inventory:manage']);
 
 const PROD = { NODE_ENV: 'production', APP_URL: 'https://app.brightpos.com', CORS_ORIGINS: 'https://admin.brightpos.com/, ,not a url' };
 

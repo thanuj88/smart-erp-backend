@@ -12,14 +12,14 @@ const dotenv = require('dotenv');
 const KNOWN_NODE_ENVS = new Set(['development', 'test', 'production', 'staging']);
 const ENV_PATH = path.join(__dirname, '..', '.env');
 
-function loadEnv() {
-  dotenv.config({ path: ENV_PATH });
+function loadEnv(envPath = ENV_PATH) {
+  dotenv.config({ path: envPath });
 
-  if (KNOWN_NODE_ENVS.has(process.env.NODE_ENV) || !fs.existsSync(ENV_PATH)) {
+  if (KNOWN_NODE_ENVS.has(process.env.NODE_ENV) || !fs.existsSync(envPath)) {
     return;
   }
 
-  const parsed = dotenv.parse(fs.readFileSync(ENV_PATH));
+  const parsed = dotenv.parse(fs.readFileSync(envPath));
   if (KNOWN_NODE_ENVS.has(parsed.NODE_ENV)) {
     process.env.NODE_ENV = parsed.NODE_ENV;
   }
