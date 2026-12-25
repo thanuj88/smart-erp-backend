@@ -283,6 +283,41 @@ async function customerFromInput(tenantId, input) {
   return customer;
 }
 
+function wantsListedCustomer(input) {
+  return input.addCustomer === true || input.add_customer === true;
+}
+
+async function listCustomerFromBooking(tenantId, customer, { walkIn, eventVenue }) {
+  if (!customer.customer_name) {
+    throw bad(walkIn ? 'Guest name is required' : eventVenue ? 'Parent / customer is required' : 'Customer is required');
+  }
+  if (!customer.customer_phone) throw bad('Phone is required');
+  if (customer.customer_id) return customer;
+  try {
+    const created = await customerService.create(tenantId, {
+      name: customer.customer_name,
+      phone: customer.customer_phone,
+    });
+    return {
+      customer_id: String(created.id),
+      customer_name: created.name || customer.customer_name,
+      customer_phone: created.phone || customer.customer_phone,
+    };
+  } catch (error) {
+    if (error.status === 409) {
+      const found = await customerService.lookupByPhone(tenantId, customer.customer_phone);
+      if (found) {
+        return {
+          customer_id: String(found.id),
+          customer_name: found.name || customer.customer_name,
+          customer_phone: found.phone || customer.customer_phone,
+        };
+      }
+    }
+    throw error;
+  }
+}
+
 async function assertEventGap(tenantId, resourceId, startsAt, endsAt, exceptId = null) {
   const start = Date.parse(startsAt);
   const end = Date.parse(endsAt);
@@ -500,7 +535,10 @@ async function createBooking(tenantId, input, now = new Date()) {
   await releaseClosedSlots(tenantId);
   await assertWindowCapacity(tenantId, resource, startsAt, plannedEndsAt, slotPeople, now, walkIn);
 
-  const customer = await customerFromInput(tenantId, input);
+  let customer = await customerFromInput(tenantId, input);
+  if (wantsListedCustomer(input)) {
+    customer = await listCustomerFromBooking(tenantId, customer, { walkIn, eventVenue });
+  }
   const childName = textField(input.childName || input.child_name, 80);
   const agreedPrice = asMoney(
     input.agreedPrice ?? input.agreed_price ?? pkg.base_price ?? 0,
