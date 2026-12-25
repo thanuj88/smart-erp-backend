@@ -34,6 +34,9 @@ jobs:
 
   deploy:
     needs: test
+    # Staging is switched off to save cost. To bring it back, set the repository
+    # variable STAGING_ENABLED to true.
+    if: github.ref_name == 'main' || vars.STAGING_ENABLED == 'true'
     runs-on: ubuntu-latest
     # main deploys production, dev deploys staging. Add required reviewers to the
     # "production" environment in GitHub settings to approve each production release.
