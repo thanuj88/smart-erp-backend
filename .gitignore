@@ -1,5 +1,8 @@
 node_modules/
-scripts/
+scripts/*
+# The API and the seed Lambda load these two, so CI needs them to bundle.
+!scripts/initDynamoTable.js
+!scripts/seedDynamo.js
 .env
 database/*.db
 dynamodb-data/
