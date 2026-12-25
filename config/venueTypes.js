@@ -13,7 +13,7 @@ const VENUE_TYPES = {
   play_area: {
     label: 'Indoor play area',
     description: 'Soft play, trampoline parks and kids zones',
-    terms: { resource: 'Zone', resources: 'Zones', customer: 'Guardian', customers: 'Guardians', people: 'Children' },
+    terms: { resource: 'Zone', resources: 'Zones', people: 'Children' },
     resourceMode: 'shared',
     starter: {
       resources: [

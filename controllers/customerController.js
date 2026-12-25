@@ -78,6 +78,16 @@ const updateCustomer = async (req, res) => {
   }
 };
 
+const deleteCustomer = async (req, res) => {
+  try {
+    const customer = await customerService.delete(resolveTenantId(req), req.params.id);
+    if (!customer) return res.status(404).json({ error: 'Customer not found' });
+    res.json({ message: 'Customer deleted', id: customer.id });
+  } catch (error) {
+    handleServiceError(res, error, 'Delete customer error:');
+  }
+};
+
 module.exports = {
   getAllCustomers,
   getCustomerById,
@@ -85,4 +95,5 @@ module.exports = {
   lookupCustomerByPhone,
   createCustomer,
   updateCustomer,
+  deleteCustomer,
 };

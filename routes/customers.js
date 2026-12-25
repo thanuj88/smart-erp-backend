@@ -11,6 +11,7 @@ const {
   lookupCustomerByPhone,
   createCustomer,
   updateCustomer,
+  deleteCustomer,
 } = require('../controllers/customerController');
 
 router.use(authenticate);
@@ -36,5 +37,6 @@ router.get('/lookup', canLookup, ...customerLookupLimiters, lookupCustomerByPhon
 router.post('/', canManage, createCustomer);
 router.get('/:id', canView, getCustomerById);
 router.put('/:id', canManage, updateCustomer);
+router.delete('/:id', canManage, deleteCustomer);
 
 module.exports = router;

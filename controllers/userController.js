@@ -110,7 +110,7 @@ const createUser = async (req, res) => {
 const updateUser = async (req, res) => {
   try {
     const userId = req.params.id;
-    const { username, role, fullName, branchId, pin } = req.body;
+    const { username, role, fullName, branchId, pin, password } = req.body;
     const repo = getAuthRepository();
 
     const user = await repo.findUserById(userId);
@@ -122,7 +122,16 @@ const updateUser = async (req, res) => {
       return res.status(403).json({ error: 'Cannot modify users outside your organization' });
     }
 
+    if (password !== undefined && password !== null && password !== '') {
+      if (String(password).length < 8) {
+        return res.status(400).json({ error: 'Password must be at least 8 characters' });
+      }
+    }
+
     if (role !== undefined && role !== null && role !== '') {
+      if (normalizeRole(user.role) === ROLES.TENANT_ADMIN && normalizeRole(role) !== ROLES.TENANT_ADMIN) {
+        return res.status(400).json({ error: 'The store admin role cannot be changed here' });
+      }
       // Same allowlist as create. Admin roles and any custom role name are refused.
       if (!isStaffRole(role)) {
         return res.status(400).json({ error: STAFF_ROLE_ERROR });
@@ -176,6 +185,11 @@ const updateUser = async (req, res) => {
       pinHash,
     });
 
+    if (password) {
+      const hashedPassword = await bcrypt.hash(String(password), authConfig.bcryptRounds);
+      await repo.updatePassword(userId, hashedPassword);
+    }
+
     const names = [];
     if (username && String(finalUsername).toLowerCase() !== String(user.username).toLowerCase()) {
       names.push('username');
@@ -190,6 +204,7 @@ const updateUser = async (req, res) => {
       names.push('branchId');
     }
     if (pin !== undefined) names.push('pin');
+    if (password) names.push('password');
     await activityLog.record(req, {
       tenantId: user.tenant_id,
       action: activityLog.ACTIONS.USER_UPDATED,

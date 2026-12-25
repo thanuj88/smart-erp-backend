@@ -44,6 +44,8 @@ test('a retail shop has no venue profile, even with a stray stored venue', () =>
 test('the venue profile carries wording and the default booking mode', () => {
   const play = venueProfile({ business_type: 'booking', venue_type: 'play_area' });
   assert.equal(play.terms.resources, 'Zones');
+  assert.equal(play.terms.customers, undefined);
+  assert.equal(play.terms.customer, undefined);
   assert.equal(play.resourceMode, 'shared');
   assert.equal(venueProfile({ business_type: 'booking', venue_type: 'sports_courts' }).terms.resource, 'Court');
   assert.equal(defaultBookingMode('play_area'), 'shared');
