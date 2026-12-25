@@ -16,6 +16,7 @@ const {
   gridMinutes,
   assertWithinHours,
   timestampAtOffset,
+  wallFromInstant,
 } = require('../utils/bookingSlots');
 const { mergeInstallmentLines } = require('../utils/installmentLines');
 const { readAnswers } = require('../utils/packageQuestions');
@@ -307,9 +308,16 @@ function bookingHoldsWindow(booking, from, to, now, holdLate = true) {
       ? (booking.checked_in_at || booking.starts_at)
       : booking.starts_at
   );
-  const end = Date.parse(booking.planned_ends_at);
+  let end = Date.parse(booking.planned_ends_at);
+  if (booking.status === 'checked_in' && Number.isFinite(now)) {
+    end = Math.max(end, now);
+  }
   if (!Number.isFinite(start) || !Number.isFinite(end)) return false;
   if (start < to && end > from) return true;
+  if (booking.status === 'checked_in' && Number.isFinite(now) && from >= now) {
+    const offset = parseWall(booking.checked_in_at || booking.starts_at).offsetMinutes;
+    if (wallFromInstant(from, offset).date === wallFromInstant(now, offset).date) return true;
+  }
   return holdLate && WAITING_STATUSES.has(booking.status) && start <= now && from <= now && to > now;
 }
 
@@ -472,6 +480,9 @@ async function createBooking(tenantId, input, now = new Date()) {
   const startsAt = input.startsAt || input.starts_at;
   if (!startsAt) throw bad('starts_at is required');
   parseWall(startsAt);
+  if (!walkIn && Date.parse(startsAt) < now.getTime()) {
+    throw bad('Choose a date and time that have not passed');
+  }
   if (!walkIn) assertWithinHours(resource.opening_hours, startsAt);
 
   const plannedEndsAt = addMinutes(startsAt, pkg.base_minutes);
@@ -555,6 +566,7 @@ async function createBooking(tenantId, input, now = new Date()) {
     notes: input.notes ? String(input.notes).slice(0, 500) : null,
     answers,
     checked_in_at: walkIn ? startsAt : null,
+    walk_in: walkIn,
     checked_out_at: null,
     extensions: [],
     suppressed_auto_blocks: 0,
@@ -593,9 +605,15 @@ async function requireOpen(tenantId, id) {
   return booking;
 }
 
+const CHECKIN_EARLY_MS = 30 * 60 * 1000;
+
 async function checkIn(tenantId, id, input, now = new Date()) {
   const booking = await requireOpen(tenantId, id);
   if (!WAITING_STATUSES.has(booking.status)) throw bad('Only a reserved booking can be checked in');
+  const bookedStart = Date.parse(booking.starts_at);
+  if (Number.isFinite(bookedStart) && now.getTime() < bookedStart - CHECKIN_EARLY_MS) {
+    throw bad('Check-in opens 30 minutes before the booking time');
+  }
   const at = input?.startsAt || input?.starts_at;
   if (!at) throw bad('starts_at is required');
   parseWall(at);

@@ -95,6 +95,7 @@ const room = { ...hall, id: 'room', name: 'Party room', booking_mode: 'exclusive
 const pkg = { id: 'p1', name: '1 hour play', base_minutes: 60, extension_minutes: 30, included_people: 1 };
 const privateHire = { ...pkg, id: 'private', name: 'Private hire', book_whole: true };
 const START = '2026-12-14T10:00:00+05:30';
+const NOW = new Date('2026-12-14T03:00:00.000Z');
 
 function book(resourceId, people) {
   return bookingService.createBooking(TENANT, {
@@ -102,7 +103,7 @@ function book(resourceId, people) {
     packageId: 'p1',
     people,
     startsAt: START,
-  });
+  }, NOW);
 }
 
 function slot(sk) {
@@ -162,7 +163,7 @@ test('a package that books the whole resource fills a shared hall and blocks oth
     packageId: 'private',
     people: 3,
     startsAt: START,
-  });
+  }, NOW);
   assert.equal(hired.people, 3);
   assert.equal(hired.slot_people, 10);
   assert.equal(slot('SLOTCAP#hall#2026-12-14#1000').used, 10);
@@ -177,7 +178,7 @@ test('a walk-in is allowed when the booked guests arrive after the session ends'
     packageId: 'p1',
     people: 10,
     startsAt: '2026-12-14T16:00:00+05:30',
-  });
+  }, NOW);
   const walk = await bookingService.createBooking(TENANT, {
     resourceId: 'hall',
     packageId: 'p1',
@@ -195,7 +196,7 @@ test('a walk-in is refused once it would still be running when a 15:01 booking s
     packageId: 'p1',
     people: 10,
     startsAt: '2026-12-14T15:01:00+05:30',
-  });
+  }, NOW);
   const early = await bookingService.createBooking(TENANT, {
     resourceId: 'hall',
     packageId: 'p1',
@@ -266,14 +267,14 @@ test('a full 16:00 booking blocks 16:30 and allows 17:00', async () => {
     packageId: 'p1',
     people: 10,
     startsAt: '2026-12-14T16:00:00+05:30',
-  });
+  }, NOW);
   await assert.rejects(
     bookingService.createBooking(TENANT, {
       resourceId: 'hall',
       packageId: 'p1',
       people: 1,
       startsAt: '2026-12-14T16:30:00+05:30',
-    }),
+    }, NOW),
     (error) => error.status === 409 && error.available === 0
   );
   const later = await bookingService.createBooking(TENANT, {
@@ -281,7 +282,7 @@ test('a full 16:00 booking blocks 16:30 and allows 17:00', async () => {
     packageId: 'p1',
     people: 1,
     startsAt: '2026-12-14T17:00:00+05:30',
-  });
+  }, NOW);
   assert.equal(later.starts_at, '2026-12-14T17:00:00+05:30');
 });
 
@@ -294,4 +295,35 @@ test('an exclusive resource still locks the whole slot', async () => {
     assert.match(error.message, /already booked/);
     return true;
   });
+});
+
+test('a pre-booking cannot start on a day or time that has already passed', async () => {
+  await assert.rejects(
+    bookingService.createBooking(TENANT, {
+      resourceId: 'hall',
+      packageId: 'p1',
+      people: 1,
+      startsAt: START,
+    }, new Date('2026-12-14T05:00:00.000Z')),
+    (error) => error.status === 400 && /have not passed/.test(error.message)
+  );
+});
+
+test('people still checked in hold places for a later booking the same day', async () => {
+  await bookingService.createBooking(TENANT, {
+    resourceId: 'hall',
+    packageId: 'p1',
+    people: 10,
+    startsAt: '2026-12-14T10:00:00+05:30',
+    walk_in: true,
+  }, new Date('2026-12-14T04:30:00.000Z'));
+  await assert.rejects(
+    bookingService.createBooking(TENANT, {
+      resourceId: 'hall',
+      packageId: 'p1',
+      people: 1,
+      startsAt: '2026-12-14T16:00:00+05:30',
+    }, new Date('2026-12-14T05:10:00.000Z')),
+    (error) => error.status === 409 && error.available === 0
+  );
 });

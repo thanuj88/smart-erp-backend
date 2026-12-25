@@ -9,6 +9,7 @@ const bookingService = require('../services/bookingService');
 const { getAuthRepository } = require('../repositories/factory');
 
 const TENANT = 'shop-1';
+const NOW = new Date('2026-12-23T07:00:00.000Z');
 const OPEN_ALL_DAY = Object.fromEntries(
   ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((day) => [day, { open: '09:00', close: '21:00' }])
 );
@@ -73,7 +74,7 @@ beforeEach(() => {
 });
 
 test('an event booking stores the parent, child and pending status without a down payment', async () => {
-  const booking = await bookingService.createBooking(TENANT, eventInput());
+  const booking = await bookingService.createBooking(TENANT, eventInput(), NOW);
   assert.equal(booking.customer_name, 'Nimali');
   assert.equal(booking.customer_phone, '0771234567');
   assert.equal(booking.child_name, 'Ama birthday');
@@ -88,15 +89,15 @@ test('an event booking stores the parent, child and pending status without a dow
 });
 
 test('a confirmed event does not need a down payment', async () => {
-  const booking = await bookingService.createBooking(TENANT, eventInput({ status: 'confirmed', advance_paid: 0 }));
+  const booking = await bookingService.createBooking(TENANT, eventInput({ status: 'confirmed', advance_paid: 0 }), NOW);
   assert.equal(booking.status, 'reserved');
   assert.equal(booking.advance_paid, 0);
 });
 
 test('an event booking needs the parent, phone and child or event name', async () => {
-  await assert.rejects(bookingService.createBooking(TENANT, eventInput({ customer_name: '' })), /Parent \/ customer/);
-  await assert.rejects(bookingService.createBooking(TENANT, eventInput({ customer_phone: '' })), /Phone is required/);
-  await assert.rejects(bookingService.createBooking(TENANT, eventInput({ child_name: '' })), /Birthday child/);
+  await assert.rejects(bookingService.createBooking(TENANT, eventInput({ customer_name: '' }), NOW), /Parent \/ customer/);
+  await assert.rejects(bookingService.createBooking(TENANT, eventInput({ customer_phone: '' }), NOW), /Phone is required/);
+  await assert.rejects(bookingService.createBooking(TENANT, eventInput({ child_name: '' }), NOW), /Birthday child/);
 });
 
 test('events on the same resource keep a one hour gap', async () => {
@@ -113,10 +114,10 @@ test('events on the same resource keep a one hour gap', async () => {
     },
   ]);
   await assert.rejects(
-    bookingService.createBooking(TENANT, eventInput({ starts_at: '2026-12-23T12:30:00+02:00' })),
+    bookingService.createBooking(TENANT, eventInput({ starts_at: '2026-12-23T12:30:00+02:00' }), NOW),
     /Leave 1 hour between events/
   );
-  const later = await bookingService.createBooking(TENANT, eventInput({ starts_at: '2026-12-23T13:00:00+02:00' }));
+  const later = await bookingService.createBooking(TENANT, eventInput({ starts_at: '2026-12-23T13:00:00+02:00' }), NOW);
   assert.equal(later.starts_at, '2026-12-23T13:00:00+02:00');
 });
 
@@ -144,7 +145,7 @@ test('a sports booking does not ask for a birthday child and can follow straight
     adult_count: undefined,
     people: 4,
     starts_at: '2026-12-23T12:00:00+02:00',
-  }));
+  }), NOW);
   assert.equal(booking.customer_name, 'Nimali');
   assert.equal(booking.child_name, null);
   assert.equal(booking.people, 4);
@@ -160,7 +161,7 @@ test('a play area or sports booking can be confirmed without an advance', async 
     status: 'confirmed',
     advance_paid: 0,
     advance_method: '',
-  }));
+  }), NOW);
   assert.equal(play.status, 'reserved');
   assert.equal(play.advance_paid, 0);
   assert.equal(play.advance_percent, 0);
@@ -177,7 +178,7 @@ test('a play area or sports booking can be confirmed without an advance', async 
     status: 'confirmed',
     advance_paid: 2500,
     starts_at: '2026-12-23T14:00:00+02:00',
-  }));
+  }), NOW);
   assert.equal(sports.status, 'reserved');
   assert.equal(sports.advance_paid, 0);
 });
