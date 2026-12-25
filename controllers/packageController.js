@@ -40,7 +40,7 @@ function readPackage(body, existing) {
   if (!name) throw Object.assign(new Error('Package name is required'), { status: 400 });
   const resourceIds = body.resource_ids ?? body.resourceIds ?? existing?.resource_ids ?? [];
   if (!Array.isArray(resourceIds) || resourceIds.length === 0) {
-    throw Object.assign(new Error('Choose at least one resource'), { status: 400 });
+    throw Object.assign(new Error('Choose at least one zone'), { status: 400 });
   }
   const active = body.is_active ?? body.isActive;
   const advancePercent = whole(

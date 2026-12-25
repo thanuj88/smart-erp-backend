@@ -176,8 +176,8 @@ async function loadSetup(tenantId) {
 
 function activeResource(resources, id, { allowInactive = false } = {}) {
   const resource = resources.find((item) => String(item.id) === String(id));
-  if (!resource) throw bad('Resource not found', 404);
-  if (!allowInactive && resource.is_active === false) throw bad('This resource is inactive', 400);
+  if (!resource) throw bad('Zone not found', 404);
+  if (!allowInactive && resource.is_active === false) throw bad('This zone is inactive', 400);
   return resource;
 }
 
@@ -453,7 +453,7 @@ async function createBooking(tenantId, input, now = new Date()) {
   const requestedResource = input.resourceId || input.resource_id || liveLinked || '';
   const resource = activeResource(setup.resources, requestedResource, { allowInactive: walkIn });
   if (!packageSoldOnResource(pkg, resource.id, setup.resources)) {
-    throw bad('This package is not sold on that resource');
+    throw bad('This package is not sold on that zone');
   }
 
   const childCount = input.childCount ?? input.child_count;
@@ -464,7 +464,7 @@ async function createBooking(tenantId, input, now = new Date()) {
   const people = asWhole(countedPeople ?? input.people ?? pkg.included_people ?? 1, 'people', 1);
   const capacity = Number(resource.capacity) || people;
   if (people > capacity) {
-    throw bad('This resource cannot take that many people');
+    throw bad('This zone cannot take that many people');
   }
   const venueType = eventBooking
     ? (await getAuthRepository().getTenantMeta(tenantId))?.venue_type

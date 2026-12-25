@@ -29,7 +29,7 @@ async function venueDefaultMode(tenantId) {
 function readResource(body, existing, fallbackMode = 'exclusive') {
   const name = String(body.name ?? existing?.name ?? '').trim();
   if (!name) {
-    throw Object.assign(new Error('Resource name is required'), { status: 400 });
+    throw Object.assign(new Error('Zone name is required'), { status: 400 });
   }
   const capacity = Number(body.capacity ?? existing?.capacity ?? 1);
   if (!Number.isInteger(capacity) || capacity < 1) {
@@ -74,14 +74,14 @@ exports.update = async (req, res) => {
   try {
     const tenantId = resolveTenantId(req);
     const existing = await resourceRepository.getById(tenantId, req.params.id);
-    if (!existing) return res.status(404).json({ error: 'Resource not found' });
+    if (!existing) return res.status(404).json({ error: 'Zone not found' });
     const data = readResource(req.body, existing);
     const previousMode = existing.booking_mode || 'exclusive';
     if (data.booking_mode !== previousMode || (data.booking_mode === 'shared' && data.capacity < existing.capacity)) {
       const bookings = await bookingRepository.list(tenantId);
       if (hasOpenBooking(bookings, existing.id)) {
         return res.status(400).json({
-          error: 'Finish or cancel the open bookings on this resource before changing how it is shared or lowering its capacity',
+          error: 'Finish or cancel the open bookings on this zone before changing how it is shared or lowering its capacity',
         });
       }
     }
@@ -96,10 +96,10 @@ exports.remove = async (req, res) => {
   try {
     const tenantId = resolveTenantId(req);
     const existing = await resourceRepository.getById(tenantId, req.params.id);
-    if (!existing) return res.status(404).json({ error: 'Resource not found' });
+    if (!existing) return res.status(404).json({ error: 'Zone not found' });
     const bookings = await bookingRepository.list(tenantId);
     if (hasOpenBooking(bookings, existing.id)) {
-      return res.status(400).json({ error: 'This resource still has a booking' });
+      return res.status(400).json({ error: 'This zone still has a booking' });
     }
     const [packages, resources] = await Promise.all([
       packageRepository.getAll(tenantId),
@@ -114,7 +114,7 @@ exports.remove = async (req, res) => {
       await packageRepository.update(tenantId, pkg.id, { resource_ids: next });
     }
     await resourceRepository.delete(tenantId, req.params.id);
-    res.json({ message: 'Resource deleted' });
+    res.json({ message: 'Zone deleted' });
   } catch (error) {
     fail(res, error);
   }
