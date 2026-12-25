@@ -3,6 +3,8 @@ import { Node } from 'constructs';
 export interface StageConfig {
   name: string;
   branch: string;
+  /** GitHub environment the deploy job runs in; it identifies the workflow to AWS. */
+  githubEnvironment: string;
   marketingHost: string;
   marketingRedirectHosts: string[];
   appHost: string;
@@ -46,9 +48,12 @@ function flag(node: Node, key: string, fallback: boolean): boolean {
 }
 
 export function loadConfig(node: Node): PosBrightConfig {
-  const account = node.tryGetContext('account') || process.env.CDK_DEFAULT_ACCOUNT;
-  if (!account) {
-    throw new Error('No AWS account resolved. Sign in with the AWS CLI or pass -c account=123456789012.');
+  const account = required(node, 'account');
+  const signedIn = process.env.CDK_DEFAULT_ACCOUNT;
+  if (signedIn && signedIn !== account) {
+    throw new Error(
+      `Wrong AWS account: signed in to ${signedIn}, but POSBright deploys only to ${account}. Use the "posbright" profile.`
+    );
   }
   const rawStages = node.tryGetContext('stages') || {};
   const stages: Record<string, StageConfig> = {};
@@ -56,6 +61,7 @@ export function loadConfig(node: Node): PosBrightConfig {
     stages[name] = {
       name,
       branch: raw.branch,
+      githubEnvironment: raw.githubEnvironment,
       marketingHost: raw.marketingHost,
       marketingRedirectHosts: raw.marketingRedirectHosts || [],
       appHost: raw.appHost,

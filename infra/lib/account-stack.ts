@@ -15,7 +15,11 @@ export function githubProviderArn(account: string): string {
   return `arn:aws:iam::${account}:oidc-provider/${GITHUB_OIDC_HOST}`;
 }
 
-/** Trust policy for a GitHub Actions workflow running on one of the given repo branches. */
+/**
+ * Trust policy for GitHub Actions jobs running in one of the given repo environments.
+ * A job that names an environment is identified by it, not by its branch, so restrict
+ * each environment to its branch in the GitHub repository settings.
+ */
 export function githubPrincipal(account: string, subjects: string[]): iam.IPrincipal {
   return new iam.FederatedPrincipal(
     githubProviderArn(account),
@@ -108,14 +112,14 @@ export class AccountStack extends Stack {
     }
 
     const { owner, backendRepo } = config.github;
-    const branches = Object.values(config.stages).map((s) => s.branch);
+    const environments = Object.values(config.stages).map((s) => s.githubEnvironment);
     const backendDeploy = new iam.Role(this, 'BackendDeployRole', {
       roleName: 'posbright-github-backend-deploy',
       description: 'GitHub Actions: cdk deploy of the POSBright backend and infrastructure',
       maxSessionDuration: Duration.hours(1),
       assumedBy: githubPrincipal(
         this.account,
-        branches.map((b) => `repo:${owner}/${backendRepo}:ref:refs/heads/${b}`)
+        environments.map((e) => `repo:${owner}/${backendRepo}:environment:${e}`)
       ),
     });
     // CDK deploys through its bootstrap roles; this role can do nothing else.
