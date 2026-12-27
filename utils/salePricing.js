@@ -19,6 +19,35 @@ function parseBillPercent(value) {
   return Math.min(n, 100);
 }
 
+const TAX_MODES = ['none', 'inclusive', 'exclusive'];
+
+function normalizeTaxMode(value) {
+  const mode = String(value || 'none').trim().toLowerCase();
+  return TAX_MODES.includes(mode) ? mode : 'none';
+}
+
+function normalizeTaxRate(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(n, 100);
+}
+
+function readTaxInput(input = {}) {
+  const taxMode = normalizeTaxMode(input.taxMode ?? input.tax_mode);
+  const taxRate = taxMode === 'none' ? 0 : normalizeTaxRate(input.taxRate ?? input.tax_rate);
+  return { taxMode, taxRate };
+}
+
+/** Tax contained in (inclusive) or added to (exclusive) a money amount. */
+function taxOnAmount(amount, taxRate, taxMode) {
+  const mode = normalizeTaxMode(taxMode);
+  const rate = normalizeTaxRate(taxRate);
+  const base = roundMoney(amount);
+  if (mode === 'none' || rate <= 0 || base === 0) return 0;
+  if (mode === 'inclusive') return roundMoney((base * rate) / (100 + rate));
+  return roundMoney((base * rate) / 100);
+}
+
 function promotionMatchesItem(promo, item) {
   if (!promo) return false;
   const applies = promo.applies_to || 'all';
@@ -147,6 +176,48 @@ function allocateCharges(pricedLines, charges) {
   });
 }
 
+/**
+ * Spread bill tax across lines. The last line takes leftover cents so line tax
+ * sums to the bill tax. Exclusive tax is added to each line total; inclusive tax
+ * is extracted from the amount already charged. Profit never includes tax.
+ */
+function applyTax(pricedLines, taxInput = {}) {
+  const { taxMode, taxRate } = readTaxInput(taxInput);
+  const netTotal = roundMoney(pricedLines.reduce((sum, line) => sum + (Number(line.total) || 0), 0));
+  const billTax = taxOnAmount(netTotal, taxRate, taxMode);
+  let taxLeft = billTax;
+
+  const lines = pricedLines.map((line, index) => {
+    const isLast = index === pricedLines.length - 1;
+    const lineNet = roundMoney(line.total);
+    const taxAmount = isLast ? taxLeft : taxOnAmount(lineNet, taxRate, taxMode);
+    if (!isLast) taxLeft = roundMoney(taxLeft - taxAmount);
+    const total = taxMode === 'exclusive' ? roundMoney(lineNet + taxAmount) : lineNet;
+    const taxable = taxMode === 'inclusive' ? roundMoney(lineNet - taxAmount) : lineNet;
+    const buying = Number(line.item?.buying_price) || 0;
+    const profit = roundMoney(taxable - buying * line.quantity);
+    return {
+      ...line,
+      net: lineNet,
+      taxRate,
+      taxAmount,
+      taxMode,
+      total,
+      profit,
+    };
+  });
+
+  const grandTotal = taxMode === 'exclusive' ? roundMoney(netTotal + billTax) : netTotal;
+  return {
+    lines,
+    taxMode,
+    taxRate,
+    taxAmount: billTax,
+    netTotal,
+    grandTotal,
+  };
+}
+
 function priceBill(resolvedLines, promotions, chargeInput = {}) {
   const priced = (resolvedLines || []).map((line) => {
     // Session charges are discounted from the package before they reach the bill.
@@ -173,14 +244,35 @@ function priceBill(resolvedLines, promotions, chargeInput = {}) {
     priced.reduce((sum, line) => sum + roundMoney(line.chargedUnit * line.quantity), 0)
   );
   const charges = computeCharges(itemsTotal, chargeInput);
-  const lines = allocateCharges(priced, charges);
+  const allocated = allocateCharges(priced, charges);
+  const taxed = applyTax(allocated, chargeInput);
   return {
-    lines,
+    lines: taxed.lines,
     itemsTotal,
     shippingAmount: charges.shippingAmount,
     discountAmount: charges.discountAmount,
-    grandTotal: charges.grandTotal,
+    taxMode: taxed.taxMode,
+    taxRate: taxed.taxRate,
+    taxAmount: taxed.taxAmount,
+    netTotal: taxed.netTotal,
+    grandTotal: taxed.grandTotal,
   };
+}
+
+function allocatedTax(tax, sold, units) {
+  if (sold <= 0 || units <= 0 || tax === 0) return 0;
+  if (units >= sold) return roundMoney(tax);
+  return roundMoney((tax * units) / sold);
+}
+
+/** Tax to refund for qty units. Uses a running allocation so returns add back to the original tax. */
+function returnedLineTax(sale, qty) {
+  const sold = Number(sale?.quantity) || 0;
+  const already = Number(sale?.returned_qty) || 0;
+  const tax = Number(sale?.tax_amount) || 0;
+  const returning = Number(qty) || 0;
+  if (sold <= 0 || returning <= 0 || tax === 0) return 0;
+  return roundMoney(allocatedTax(tax, sold, already + returning) - allocatedTax(tax, sold, already));
 }
 
 /** Unit a refund should use. Older sales have no charged price, so they stay on list price. */
@@ -208,8 +300,24 @@ function saleChargeFields(line, bill) {
     discount_amount: bill.discountAmount,
     shipping_share: line.shippingShare,
     discount_share: line.discountShare,
+    tax_rate: line.taxRate || 0,
+    tax_amount: line.taxAmount || 0,
+    tax_mode: line.taxMode || bill.taxMode || 'none',
     total: line.total,
     profit: line.profit,
+  };
+}
+
+function billChargeSummary(priced) {
+  return {
+    itemsTotal: priced.itemsTotal,
+    shippingAmount: priced.shippingAmount,
+    discountAmount: priced.discountAmount,
+    taxAmount: priced.taxAmount || 0,
+    taxRate: priced.taxRate || 0,
+    taxMode: priced.taxMode || 'none',
+    netTotal: priced.netTotal != null ? priced.netTotal : priced.grandTotal,
+    grandTotal: priced.grandTotal,
   };
 }
 
@@ -220,8 +328,15 @@ module.exports = {
   priceBill,
   bookedUnitPrice,
   saleChargeFields,
+  billChargeSummary,
   applyPromotionPrice,
   promotionMatchesPackage,
   bestPackagePromotion,
   applyPackageRates,
+  normalizeTaxMode,
+  normalizeTaxRate,
+  readTaxInput,
+  taxOnAmount,
+  applyTax,
+  returnedLineTax,
 };

@@ -205,6 +205,7 @@ const getDailySummary = async (req, res) => {
         total_sales: 0,
         total_revenue: 0,
         total_profit: 0,
+        total_tax: 0,
         total_expenses: 0,
         total_items_sold: 0,
       }
@@ -217,7 +218,7 @@ const getDailySummary = async (req, res) => {
 const getWeeklySummary = async (req, res) => {
   try {
     const summary = await orderService.getWeeklySummary(resolveTenantId(req), req.user);
-    res.json(summary || { total_sales: 0, total_revenue: 0, total_profit: 0, total_expenses: 0, total_items_sold: 0 });
+    res.json(summary || { total_sales: 0, total_revenue: 0, total_profit: 0, total_tax: 0, total_expenses: 0, total_items_sold: 0 });
   } catch (error) {
     res.status(500).json({ error: 'Server error' });
   }
@@ -226,7 +227,7 @@ const getWeeklySummary = async (req, res) => {
 const getMonthlySummary = async (req, res) => {
   try {
     const summary = await orderService.getMonthlySummary(resolveTenantId(req), req.user);
-    res.json(summary || { total_sales: 0, total_revenue: 0, total_profit: 0, total_expenses: 0, total_items_sold: 0 });
+    res.json(summary || { total_sales: 0, total_revenue: 0, total_profit: 0, total_tax: 0, total_expenses: 0, total_items_sold: 0 });
   } catch (error) {
     res.status(500).json({ error: 'Server error' });
   }
@@ -235,7 +236,7 @@ const getMonthlySummary = async (req, res) => {
 const getOverallSummary = async (req, res) => {
   try {
     const summary = await orderService.getOverallSummary(resolveTenantId(req));
-    res.json(summary || { total_sales: 0, total_revenue: 0, total_profit: 0, total_expenses: 0, total_items_sold: 0 });
+    res.json(summary || { total_sales: 0, total_revenue: 0, total_profit: 0, total_tax: 0, total_expenses: 0, total_items_sold: 0 });
   } catch (error) {
     res.status(500).json({ error: 'Server error' });
   }
@@ -251,6 +252,7 @@ const getSummaryByRange = async (req, res) => {
         total_revenue: 0,
         total_purchase: 0,
         total_profit: 0,
+        total_tax: 0,
         total_expenses: 0,
         total_items_sold: 0,
       }
