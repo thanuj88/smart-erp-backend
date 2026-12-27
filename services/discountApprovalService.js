@@ -30,6 +30,11 @@ async function authorizeSaleDiscount({ tenantId, user, itemsTotal, input, manage
     itemsTotal,
     input,
   });
+  if (preliminary.needsApproval) {
+    const planAccessService = require('./planAccessService');
+    const { FEATURES } = require('../config/features');
+    await planAccessService.assertTenantHasFeature(tenantId, FEATURES.APPROVALS);
+  }
   const users = preliminary.needsApproval ? await listTenantUsers(tenantId) : [];
 
   return decideDiscount({

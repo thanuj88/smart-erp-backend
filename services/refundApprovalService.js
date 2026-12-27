@@ -49,6 +49,11 @@ async function authorizeReturn({
     refundWindowDays: settings.refundWindowDays,
     cashRefundApprovalThreshold: settings.cashRefundApprovalThreshold,
   });
+  if (draft.needsManager) {
+    const planAccessService = require('./planAccessService');
+    const { FEATURES } = require('../config/features');
+    await planAccessService.assertTenantHasFeature(tenantId, FEATURES.APPROVALS);
+  }
   const users = draft.needsManager ? await listTenantUsers(tenantId) : [];
   return approvePreview(draft, {
     managerPin,

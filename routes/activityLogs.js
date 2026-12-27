@@ -4,10 +4,12 @@ const { authenticate, requireTenantAdmin } = require('../middleware/auth');
 const validate = require('../middleware/validate');
 const activityLogController = require('../controllers/activityLogController');
 const { ACTIONS } = require('../services/activityLogService');
+const requireFeature = require('../middleware/requireFeature');
+const { FEATURES } = require('../config/features');
 
 const router = express.Router();
 
-router.use(authenticate, requireTenantAdmin);
+router.use(authenticate, requireTenantAdmin, requireFeature(FEATURES.ACTIVITY_LOG));
 
 router.get(
   '/',

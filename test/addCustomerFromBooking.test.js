@@ -7,6 +7,7 @@ const promotionService = require('../services/promotionService');
 const customerService = require('../services/customerService');
 const bookingService = require('../services/bookingService');
 const { getAuthRepository } = require('../repositories/factory');
+const planAccessService = require('../services/planAccessService');
 
 const TENANT = 'shop-1';
 const NOW = new Date('2026-12-23T07:00:00.000Z');
@@ -50,6 +51,7 @@ beforeEach(() => {
     business_type: 'booking',
     venue_type: 'play_area',
   }));
+  mock.method(planAccessService, 'assertTenantHasFeature', async () => {});
 });
 
 test('add customer on check-in saves the guest name and phone to the customer list', async () => {

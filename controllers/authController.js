@@ -12,7 +12,7 @@ const { loginChallengeFailure, needsCaptcha, isMobileClient } = require('../util
 const { phoneValidationMessage, toE164, getCountry } = require('../utils/phone');
 const { pinProblem } = require('../utils/pin');
 const { resolveModules } = require('../config/businessTypes');
-const { featuresForPlan } = require('../config/planFeatures');
+const planAccessService = require('../services/planAccessService');
 const { venueProfile } = require('../config/venueTypes');
 const { seedStarterSafely } = require('../services/venueStarterService');
 
@@ -38,8 +38,7 @@ async function formatUserResponse(user, trialEndsAt) {
   let modules = resolveModules({});
   let features = [];
   if (user.tenant_id) {
-    const subscription = await getAuthRepository().getSubscriptionForTenant(user.tenant_id);
-    features = featuresForPlan(subscription?.plan_code);
+    features = await planAccessService.featuresForTenant(user.tenant_id);
     const meta = await getAuthRepository().getTenantMeta(user.tenant_id);
     tenantSlug = meta?.slug || null;
     businessType = meta?.business_type || 'retail';

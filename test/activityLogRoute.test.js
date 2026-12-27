@@ -4,6 +4,7 @@ const express = require('express');
 const tokenService = require('../services/tokenService');
 const permissionService = require('../services/permissionService');
 const repo = require('../repositories/dynamodb/activityLogDynamoRepository');
+const planAccessService = require('../services/planAccessService');
 
 let server;
 let baseUrl;
@@ -32,6 +33,7 @@ beforeEach(() => {
   listed = [];
   mock.restoreAll();
   mock.method(permissionService, 'getPermissionsForRole', async (role) => allow(role));
+  mock.method(planAccessService, 'tenantHasFeature', async () => true);
   mock.method(repo, 'list', async (tenantId, query) => {
     listed.push({ tenantId, query });
     return {

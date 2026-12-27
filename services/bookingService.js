@@ -239,6 +239,9 @@ async function syncAutoExtensions(tenantId, booking, nowIso) {
 }
 
 async function verifyManagerPin(tenantId, user, managerPin) {
+  const planAccessService = require('./planAccessService');
+  const { FEATURES } = require('../config/features');
+  await planAccessService.assertTenantHasFeature(tenantId, FEATURES.APPROVALS);
   const users = await getAuthRepository().users.queryByTenant(tenantId);
   const approver = await matchApprover({
     pin: managerPin,
@@ -482,6 +485,11 @@ async function createBooking(tenantId, input, now = new Date()) {
   const setup = await loadSetup(tenantId);
   const walkIn = input.walkIn === true || input.walk_in === true;
   const eventBooking = input.eventBooking === true || input.event_booking === true;
+  if (eventBooking) {
+    const planAccessService = require('./planAccessService');
+    const { FEATURES } = require('../config/features');
+    await planAccessService.assertTenantHasFeature(tenantId, FEATURES.EVENT_BOOKINGS);
+  }
   const pkg = activePackage(setup.packages, input.packageId || input.package_id);
   const linked = (pkg.resource_ids || []).map(String);
   const liveLinked = linked.find((id) => setup.resources.some((item) => String(item.id) === id));
