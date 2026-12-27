@@ -64,6 +64,7 @@ app.use('/api/platform', require('./routes/platform'));
 app.use('/api/settings', require('./routes/settings'));
 app.use('/api/witnesses', require('./routes/witnesses'));
 app.use('/api/activity-logs', require('./routes/activityLogs'));
+app.use('/api/exports', require('./routes/exports'));
 
 const { isBlockedUploadPath } = require('./utils/privateUpload');
 
