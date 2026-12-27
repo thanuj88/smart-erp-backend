@@ -1,4 +1,5 @@
-const { PutCommand, GetCommand, QueryCommand, UpdateCommand } = require('@aws-sdk/lib-dynamodb');
+const { PutCommand, GetCommand, UpdateCommand } = require('@aws-sdk/lib-dynamodb');
+const queryAllItems = require('./queryAllItems');
 const bcrypt = require('bcryptjs');
 const { getDynamoClient } = require('../../config/dynamodb');
 const databaseConfig = require('../../config/dataStore');
@@ -102,14 +103,11 @@ class PlatformDynamoRepository {
   }
 
   async _queryIndexPrefix(pk, skPrefix) {
-    const result = await this.client.send(
-      new QueryCommand({
-        TableName: this.tableName,
-        KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
-        ExpressionAttributeValues: { ':pk': pk, ':sk': skPrefix },
-      })
-    );
-    return result.Items || [];
+    return queryAllItems(this.client, {
+      TableName: this.tableName,
+      KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
+      ExpressionAttributeValues: { ':pk': pk, ':sk': skPrefix },
+    });
   }
 
   async _collectTenantRefs() {
@@ -479,14 +477,8 @@ class PlatformDynamoRepository {
   }
 
   async listPlans() {
-    const result = await this.client.send(
-      new QueryCommand({
-        TableName: this.tableName,
-        KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
-        ExpressionAttributeValues: { ':pk': PLATFORM_INDEX_PK, ':sk': 'SAAS_PLAN#' },
-      })
-    );
-    return (result.Items || [])
+    const items = await this._queryIndexPrefix(PLATFORM_INDEX_PK, 'SAAS_PLAN#');
+    return items
       .map((i) => ({
         code: i.code,
         name: i.name,

@@ -32,7 +32,7 @@ const canReadStock = (user) => canReport(user) || userHasAnyPermission(user?.per
   PERMISSIONS.INVENTORY_MANAGE,
 ]);
 
-const loadAll = (repository, tenantId) => repository.queryByTenant(tenantId, { allPages: true });
+const loadAll = (repository, tenantId) => repository.queryByTenant(tenantId);
 const byId = (rows) => new Map(rows.map((row) => [String(row.id), row]));
 const money = (value) => (value == null || value === '' ? '' : roundMoney(value));
 const newestFirst = (field) => (a, b) => String(b[field] || '').localeCompare(String(a[field] || ''));

@@ -209,6 +209,5 @@ live('rows past the first DynamoDB page are not dropped', async () => {
   for (let i = 0; i < 12; i += 1) {
     await expenses.put('shop-big', `big${i}`, { category: 'rent', amount: i + 1, expense_date: '2026-03-05', note });
   }
-  assert.ok((await expenses.queryByTenant('shop-big')).length < 12);
-  assert.equal((await expenses.queryByTenant('shop-big', { allPages: true })).length, 12);
+  assert.equal((await expenses.queryByTenant('shop-big')).length, 12);
 });

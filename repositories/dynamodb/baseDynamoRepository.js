@@ -3,8 +3,8 @@ const {
   PutCommand,
   UpdateCommand,
   DeleteCommand,
-  QueryCommand,
 } = require('@aws-sdk/lib-dynamodb');
+const queryAllItems = require('./queryAllItems');
 const { getDynamoClient } = require('../../config/dynamodb');
 const databaseConfig = require('../../config/dataStore');
 const { tenantPk, entitySk } = require('../../utils/tenant');
@@ -74,24 +74,14 @@ class BaseDynamoRepository {
 
   async queryByTenant(tenantId, options = {}) {
     const prefix = options.skPrefix || `${this.entityType}#`;
-    const records = [];
-    let startKey;
-    do {
-      const result = await this.client.send(
-        new QueryCommand({
-          TableName: this.tableName,
-          KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
-          ExpressionAttributeValues: {
-            ':pk': this.pk(tenantId),
-            ':sk': prefix,
-          },
-          ...(startKey ? { ExclusiveStartKey: startKey } : {}),
-        })
-      );
-      records.push(...(result.Items || []));
-      // DynamoDB returns at most 1 MB per query. Callers that must not lose rows ask for all pages.
-      startKey = options.allPages ? result.LastEvaluatedKey : undefined;
-    } while (startKey);
+    const records = await queryAllItems(this.client, {
+      TableName: this.tableName,
+      KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
+      ExpressionAttributeValues: {
+        ':pk': this.pk(tenantId),
+        ':sk': prefix,
+      },
+    });
     let items = records.map((i) => this.fromRecord(i));
     if (options.filter) items = items.filter(options.filter);
     if (options.sort) items.sort(options.sort);

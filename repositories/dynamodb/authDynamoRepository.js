@@ -1,4 +1,5 @@
-const { PutCommand, GetCommand, UpdateCommand, QueryCommand, DeleteCommand } = require('@aws-sdk/lib-dynamodb');
+const { PutCommand, GetCommand, UpdateCommand, DeleteCommand } = require('@aws-sdk/lib-dynamodb');
+const queryAllItems = require('./queryAllItems');
 const { getDynamoClient } = require('../../config/dynamodb');
 const databaseConfig = require('../../config/dataStore');
 const { tenantPk, entitySk } = require('../../utils/tenant');
@@ -561,32 +562,28 @@ class AuthDynamoRepository {
     const ids = new Set([String(databaseConfig.defaultTenantId), String(PLATFORM_TENANT)]);
 
     for (const pk of PLATFORM_INDEX_PKS) {
-      const refs = await this.client.send(
-        new QueryCommand({
-          TableName: this.tableName,
-          KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
-          ExpressionAttributeValues: {
-            ':pk': pk,
-            ':sk': 'TENANT_REF#',
-          },
-        })
-      );
-      (refs.Items || []).forEach((i) => {
+      const refs = await queryAllItems(this.client, {
+        TableName: this.tableName,
+        KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
+        ExpressionAttributeValues: {
+          ':pk': pk,
+          ':sk': 'TENANT_REF#',
+        },
+      });
+      refs.forEach((i) => {
         if (i.tenantId != null) ids.add(String(i.tenantId));
       });
     }
 
-    const res = await this.client.send(
-      new QueryCommand({
-        TableName: this.tableName,
-        KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
-        ExpressionAttributeValues: {
-          ':pk': tenantPk(databaseConfig.defaultTenantId),
-          ':sk': `${ENTITY.USER}#`,
-        },
-      })
-    );
-    (res.Items || []).forEach((i) => ids.add(String(i.tenantId || i.tenant_id)));
+    const users = await queryAllItems(this.client, {
+      TableName: this.tableName,
+      KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
+      ExpressionAttributeValues: {
+        ':pk': tenantPk(databaseConfig.defaultTenantId),
+        ':sk': `${ENTITY.USER}#`,
+      },
+    });
+    users.forEach((i) => ids.add(String(i.tenantId || i.tenant_id)));
     return [...ids];
   }
 
