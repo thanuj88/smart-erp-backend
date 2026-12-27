@@ -15,6 +15,7 @@ const handleSaleError = (res, error) => {
     return res.status(error.status).json({
       error: error.message,
       ...(error.available !== undefined ? { available: error.available } : {}),
+      ...(error.feature ? { feature: error.feature } : {}),
     });
   }
   console.error('Sale error:', error);

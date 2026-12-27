@@ -4,6 +4,7 @@ const tokenService = require('../services/tokenService');
 const { ROLES } = require('../config/permissions');
 const { withoutCredentialFields } = require('../utils/publicUser');
 const { seedStarterSafely } = require('../services/venueStarterService');
+const { FEATURE_CATALOG, sanitizeFeatures } = require('../config/features');
 
 const listTenants = async (req, res) => {
   try {
@@ -127,6 +128,8 @@ const createPlan = async (req, res) => {
       maxTellers,
       maxManagers,
       maxAccountants,
+      maxResources,
+      features,
     } = req.body;
     if (!code || !name) return res.status(400).json({ error: 'code and name are required' });
     const plan = await getPlatformRepository().createPlan({
@@ -138,6 +141,8 @@ const createPlan = async (req, res) => {
       maxTellers,
       maxManagers,
       maxAccountants,
+      maxResources,
+      features: sanitizeFeatures(features) ?? [],
     });
     res.status(201).json(plan);
   } catch (error) {
@@ -147,11 +152,18 @@ const createPlan = async (req, res) => {
 
 const updatePlan = async (req, res) => {
   try {
-    const plan = await getPlatformRepository().updatePlan(req.params.code, req.body);
+    const body = { ...req.body };
+    if (body.features !== undefined) body.features = sanitizeFeatures(body.features);
+    const plan = await getPlatformRepository().updatePlan(req.params.code, body);
     res.json(plan);
   } catch (error) {
-    res.status(500).json({ error: 'Server error' });
+    const status = error.status || 500;
+    res.status(status).json({ error: error.message || 'Server error' });
   }
+};
+
+const listFeatures = async (req, res) => {
+  res.json({ features: FEATURE_CATALOG });
 };
 
 const listUsers = async (req, res) => {
@@ -245,6 +257,7 @@ module.exports = {
   listPlans,
   createPlan,
   updatePlan,
+  listFeatures,
   listUsers,
   createUser,
   updateUser,

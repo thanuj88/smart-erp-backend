@@ -6,9 +6,10 @@ const { resolveTenantId } = require('../utils/tenant');
 const { normalizeOpeningHours } = require('../utils/bookingSlots');
 const { getAuthRepository } = require('../repositories/factory');
 const { readBookingMode, defaultBookingMode } = require('../config/venueTypes');
+const planQuotaService = require('../services/planQuotaService');
 
 function fail(res, error) {
-  const status = error.status || 500;
+  const status = error.status || error.statusCode || 500;
   if (status >= 500) console.error('Resource error:', error);
   return res.status(status).json({ error: error.message || 'Server error' });
 }
@@ -62,6 +63,7 @@ exports.list = async (req, res) => {
 exports.create = async (req, res) => {
   try {
     const tenantId = resolveTenantId(req);
+    await planQuotaService.assertCanAddResource(tenantId);
     const data = readResource(req.body, null, await venueDefaultMode(tenantId));
     const resource = await resourceRepository.create(tenantId, data);
     res.status(201).json(resource);

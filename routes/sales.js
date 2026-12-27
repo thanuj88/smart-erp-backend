@@ -6,6 +6,8 @@ const { authenticate, requireAdmin, requireTeller, requireReportsAccess } = requ
 const validate = require('../middleware/validate');
 const redactCost = require('../middleware/redactCost');
 const requireModule = require('../middleware/requireModule');
+const requireFeature = require('../middleware/requireFeature');
+const { FEATURES } = require('../config/features');
 
 // All routes require authentication
 router.use(authenticate);
@@ -34,6 +36,7 @@ router.post('/cash', [
 // Process an installment sale (Teller and Admin)
 router.post('/installment', [
   requireModule('installments'),
+  requireFeature(FEATURES.INSTALLMENTS),
   requireTeller,
   body('itemId').not().exists().withMessage('Use lines instead of itemId'),
   body('quantity').not().exists().withMessage('Use lines instead of quantity'),

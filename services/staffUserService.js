@@ -6,6 +6,8 @@ const {
   normalizeEmail,
 } = require('../utils/staffUsername');
 const planQuotaService = require('./planQuotaService');
+const planAccessService = require('./planAccessService');
+const { FEATURES } = require('../config/features');
 
 const QUOTA_ROLES = [ROLES.MANAGER, ROLES.TELLER, ROLES.ACCOUNTANT];
 
@@ -71,12 +73,18 @@ async function prepareStaffUserCreate({ tenantId, username, email, role }) {
     finalUsername = await repo.uniqueUsernameFromEmail(tenantMeta, normalizedEmail);
   }
 
-  if (QUOTA_ROLES.includes(normalizedRole)) {
+  if (normalizedRole === ROLES.ACCOUNTANT) {
     try {
-      await planQuotaService.assertCanAddStaff(tenantId, normalizedRole);
-    } catch (quotaErr) {
-      throw httpError(quotaErr.message, quotaErr.statusCode || 403);
+      await planAccessService.assertTenantHasFeature(tenantId, FEATURES.ACCOUNTANT_ROLE);
+    } catch (featureErr) {
+      throw httpError(featureErr.message, featureErr.statusCode || featureErr.status || 403);
     }
+  }
+
+  try {
+    await planQuotaService.assertCanAddStaff(tenantId, normalizedRole);
+  } catch (quotaErr) {
+    throw httpError(quotaErr.message, quotaErr.statusCode || 403);
   }
 
   return {
@@ -93,6 +101,13 @@ async function assertStaffRoleChange(tenantId, newRole, previousRole) {
   const next = normalizeRole(newRole);
   const prev = normalizeRole(previousRole);
   if (next === prev) return;
+  if (next === ROLES.ACCOUNTANT) {
+    try {
+      await planAccessService.assertTenantHasFeature(tenantId, FEATURES.ACCOUNTANT_ROLE);
+    } catch (featureErr) {
+      throw httpError(featureErr.message, featureErr.statusCode || featureErr.status || 403);
+    }
+  }
   if (!QUOTA_ROLES.includes(next)) return;
   try {
     await planQuotaService.assertCanAssignRole(tenantId, next, prev);
