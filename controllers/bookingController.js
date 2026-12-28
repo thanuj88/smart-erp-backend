@@ -60,8 +60,34 @@ exports.getOne = async (req, res) => {
 
 exports.create = async (req, res) => {
   try {
-    const booking = await bookingService.createBooking(resolveTenantId(req), req.body);
+    const booking = await bookingService.createBooking(resolveTenantId(req), req.body, new Date(), req.user);
     res.status(201).json(booking);
+  } catch (error) {
+    fail(res, error);
+  }
+};
+
+exports.update = async (req, res) => {
+  try {
+    res.json(await bookingService.updateBooking(resolveTenantId(req), req.params.id, req.body));
+  } catch (error) {
+    fail(res, error);
+  }
+};
+
+exports.payBalance = async (req, res) => {
+  try {
+    res.json(await bookingService.payBookingBalance(resolveTenantId(req), req.user, req.params.id, req.body));
+  } catch (error) {
+    fail(res, error);
+  }
+};
+
+exports.payAdvance = async (req, res) => {
+  try {
+    res.json(
+      await bookingService.payBookingAdvance(resolveTenantId(req), req.user, req.params.id, req.body)
+    );
   } catch (error) {
     fail(res, error);
   }

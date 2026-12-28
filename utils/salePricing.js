@@ -122,6 +122,7 @@ function readChargeInput(body = {}) {
     shippingPercent: body.shippingPercent ?? body.shipping_percent,
     discount: body.discount,
     discountPercent: body.discountPercent ?? body.discount_percent,
+    taxMode: body.taxMode ?? body.tax_mode,
   };
 }
 

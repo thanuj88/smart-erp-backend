@@ -126,3 +126,29 @@ it('session checkout cash sale applies exclusive tax to service lines', async ()
   assert.equal(sale.sales[0].tax_amount, 1.6);
   assert.equal(sale.sales[0].profit, 20);
 });
+
+it('booking payments report the amount collected without adding tax on top', async () => {
+  const tenantId = (tenantSeq += 1);
+  await seedShop(tenantId, 'exclusive', 8);
+
+  const sale = await orders.processCashSale(tenantId, user, {
+    lines: [{
+      lineType: 'service',
+      name: 'Birthday package advance',
+      unitPrice: 2500,
+      quantity: 1,
+      bookingId: 'booking-1',
+      categoryName: 'Bookings',
+      paymentMethod: 'card',
+    }],
+    idempotencyKey: `tax-booking-${tenantId}`,
+    taxMode: 'inclusive',
+  });
+
+  assert.equal(sale.total, 2500);
+  assert.equal(sale.charges.taxMode, 'inclusive');
+  assert.equal(sale.sales[0].booking_id, 'booking-1');
+  assert.equal(sale.sales[0].payment_type, 'card');
+  const summary = await orders.getDailySummary(tenantId, user.id, true);
+  assert.equal(summary.total_revenue, 2500);
+});

@@ -55,11 +55,8 @@ test('the venue profile carries wording and the default booking mode', () => {
   assert.equal(isEventVenue('party_venue'), true);
   assert.equal(isEventVenue('sports_courts'), false);
   assert.equal(isEventVenue('gaming'), false);
-  assert.equal(usesBookingAdvance('play_area'), false);
-  assert.equal(usesBookingAdvance('sports_courts'), false);
-  assert.equal(usesBookingAdvance('party_venue'), false);
-  assert.equal(usesBookingAdvance('gaming'), false);
-  assert.equal(usesBookingAdvance(null), false);
+  for (const key of VENUE_KEYS) assert.equal(usesBookingAdvance(key), true);
+  assert.equal(usesBookingAdvance(null), true);
 });
 
 test('stored venue types are normalised and unknown values read as none', () => {
