@@ -12,6 +12,7 @@ const { loginChallengeFailure, needsCaptcha, isMobileClient } = require('../util
 const { phoneValidationMessage, toE164, getCountry } = require('../utils/phone');
 const { pinProblem } = require('../utils/pin');
 const { resolveModules } = require('../config/businessTypes');
+const planAccessService = require('../services/planAccessService');
 const { venueProfile } = require('../config/venueTypes');
 const { seedStarterSafely } = require('../services/venueStarterService');
 
@@ -35,7 +36,9 @@ async function formatUserResponse(user, trialEndsAt) {
   let venueType = null;
   let venue = null;
   let modules = resolveModules({});
+  let features = [];
   if (user.tenant_id) {
+    features = await planAccessService.featuresForTenant(user.tenant_id);
     const meta = await getAuthRepository().getTenantMeta(user.tenant_id);
     tenantSlug = meta?.slug || null;
     businessType = meta?.business_type || 'retail';
@@ -66,6 +69,7 @@ async function formatUserResponse(user, trialEndsAt) {
     venueType,
     venueProfile: venue,
     modules,
+    features,
     hasPin: Boolean(credentialSource?.pin_hash),
   };
 }

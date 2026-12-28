@@ -7,6 +7,7 @@ const promotionService = require('../services/promotionService');
 const customerService = require('../services/customerService');
 const bookingService = require('../services/bookingService');
 const { getAuthRepository } = require('../repositories/factory');
+const planAccessService = require('../services/planAccessService');
 
 const TENANT = 'shop-1';
 const NOW = new Date('2026-12-23T07:00:00.000Z');
@@ -71,6 +72,7 @@ beforeEach(() => {
     business_type: 'booking',
     venue_type: 'party_venue',
   }));
+  mock.method(planAccessService, 'assertTenantHasFeature', async () => {});
 });
 
 test('an event booking stores the parent, child and pending status without a down payment', async () => {

@@ -40,6 +40,7 @@ const updateSettings = async (req, res) => {
       currencySymbol: req.body.currencySymbol,
       countryCode: req.body.countryCode,
       taxRate: req.body.taxRate,
+      taxMode: req.body.taxMode,
       lowStockThreshold: req.body.lowStockThreshold,
       receiptFooter: req.body.receiptFooter,
       receipt: req.body.receipt,

@@ -239,6 +239,9 @@ async function syncAutoExtensions(tenantId, booking, nowIso) {
 }
 
 async function verifyManagerPin(tenantId, user, managerPin) {
+  const planAccessService = require('./planAccessService');
+  const { FEATURES } = require('../config/features');
+  await planAccessService.assertTenantHasFeature(tenantId, FEATURES.APPROVALS);
   const users = await getAuthRepository().users.queryByTenant(tenantId);
   const approver = await matchApprover({
     pin: managerPin,
@@ -353,7 +356,11 @@ function bookingHoldsWindow(booking, from, to, now, holdLate = true) {
     const offset = parseWall(booking.checked_in_at || booking.starts_at).offsetMinutes;
     if (wallFromInstant(from, offset).date === wallFromInstant(now, offset).date) return true;
   }
-  return holdLate && WAITING_STATUSES.has(booking.status) && start <= now && from <= now && to > now;
+  if (!holdLate || !WAITING_STATUSES.has(booking.status) || start > now || from > now || to <= now) {
+    return false;
+  }
+  const bookingOffset = parseWall(booking.starts_at).offsetMinutes;
+  return wallFromInstant(from, bookingOffset).date === parseWall(booking.starts_at).date;
 }
 
 function heldPeople(booking, resource) {
@@ -482,6 +489,11 @@ async function createBooking(tenantId, input, now = new Date()) {
   const setup = await loadSetup(tenantId);
   const walkIn = input.walkIn === true || input.walk_in === true;
   const eventBooking = input.eventBooking === true || input.event_booking === true;
+  if (eventBooking) {
+    const planAccessService = require('./planAccessService');
+    const { FEATURES } = require('../config/features');
+    await planAccessService.assertTenantHasFeature(tenantId, FEATURES.EVENT_BOOKINGS);
+  }
   const pkg = activePackage(setup.packages, input.packageId || input.package_id);
   const linked = (pkg.resource_ids || []).map(String);
   const liveLinked = linked.find((id) => setup.resources.some((item) => String(item.id) === id));
@@ -536,7 +548,8 @@ async function createBooking(tenantId, input, now = new Date()) {
   await assertWindowCapacity(tenantId, resource, startsAt, plannedEndsAt, slotPeople, now, walkIn);
 
   let customer = await customerFromInput(tenantId, input);
-  if (wantsListedCustomer(input)) {
+  const hasWalkInCustomerDetails = walkIn && customer.customer_name && customer.customer_phone;
+  if (wantsListedCustomer(input) || hasWalkInCustomerDetails) {
     customer = await listCustomerFromBooking(tenantId, customer, { walkIn, eventVenue });
   }
   const childName = textField(input.childName || input.child_name, 80);

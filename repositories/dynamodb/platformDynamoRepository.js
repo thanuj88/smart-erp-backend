@@ -1,4 +1,5 @@
-const { PutCommand, GetCommand, QueryCommand, UpdateCommand } = require('@aws-sdk/lib-dynamodb');
+const { PutCommand, GetCommand, UpdateCommand } = require('@aws-sdk/lib-dynamodb');
+const queryAllItems = require('./queryAllItems');
 const bcrypt = require('bcryptjs');
 const { getDynamoClient } = require('../../config/dynamodb');
 const databaseConfig = require('../../config/dataStore');
@@ -19,6 +20,22 @@ const {
   normalizeStoredType,
 } = require('../../config/businessTypes');
 const { readVenueType, normalizeStoredVenue } = require('../../config/venueTypes');
+const { sanitizeFeatures } = require('../../config/features');
+
+function planView(item) {
+  return {
+    code: item.code,
+    name: item.name,
+    description: item.description,
+    price_monthly: item.price_monthly,
+    max_users: item.max_users,
+    max_tellers: item.max_tellers ?? null,
+    max_managers: item.max_managers ?? null,
+    max_accountants: item.max_accountants ?? null,
+    max_resources: item.max_resources ?? null,
+    features: Array.isArray(item.features) ? item.features : [],
+  };
+}
 
 const META_SK = 'METADATA';
 const TRIAL_SK = 'TRIAL';
@@ -102,14 +119,11 @@ class PlatformDynamoRepository {
   }
 
   async _queryIndexPrefix(pk, skPrefix) {
-    const result = await this.client.send(
-      new QueryCommand({
-        TableName: this.tableName,
-        KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
-        ExpressionAttributeValues: { ':pk': pk, ':sk': skPrefix },
-      })
-    );
-    return result.Items || [];
+    return queryAllItems(this.client, {
+      TableName: this.tableName,
+      KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
+      ExpressionAttributeValues: { ':pk': pk, ':sk': skPrefix },
+    });
   }
 
   async _collectTenantRefs() {
@@ -479,24 +493,9 @@ class PlatformDynamoRepository {
   }
 
   async listPlans() {
-    const result = await this.client.send(
-      new QueryCommand({
-        TableName: this.tableName,
-        KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
-        ExpressionAttributeValues: { ':pk': PLATFORM_INDEX_PK, ':sk': 'SAAS_PLAN#' },
-      })
-    );
-    return (result.Items || [])
-      .map((i) => ({
-        code: i.code,
-        name: i.name,
-        description: i.description,
-        price_monthly: i.price_monthly,
-        max_users: i.max_users,
-        max_tellers: i.max_tellers ?? null,
-        max_managers: i.max_managers ?? null,
-        max_accountants: i.max_accountants ?? null,
-      }))
+    const items = await this._queryIndexPrefix(PLATFORM_INDEX_PK, 'SAAS_PLAN#');
+    return items
+      .map((i) => planView(i))
       .sort((a, b) => (a.price_monthly || 0) - (b.price_monthly || 0));
   }
 
@@ -508,16 +507,7 @@ class PlatformDynamoRepository {
       })
     );
     if (!res.Item) return null;
-    return {
-      code: res.Item.code,
-      name: res.Item.name,
-      description: res.Item.description,
-      price_monthly: res.Item.price_monthly,
-      max_users: res.Item.max_users,
-      max_tellers: res.Item.max_tellers ?? null,
-      max_managers: res.Item.max_managers ?? null,
-      max_accountants: res.Item.max_accountants ?? null,
-    };
+    return planView(res.Item);
   }
 
   async createPlan({
@@ -529,6 +519,8 @@ class PlatformDynamoRepository {
     maxTellers,
     maxManagers,
     maxAccountants,
+    maxResources,
+    features,
   }) {
     const plan = {
       code,
@@ -539,6 +531,8 @@ class PlatformDynamoRepository {
       max_tellers: maxTellers ?? null,
       max_managers: maxManagers ?? null,
       max_accountants: maxAccountants ?? null,
+      max_resources: maxResources ?? null,
+      features: sanitizeFeatures(features) ?? [],
       is_active: 1,
     };
     await this.client.send(
@@ -588,21 +582,24 @@ class PlatformDynamoRepository {
           : data.max_accountants !== undefined
             ? data.max_accountants
             : existing.Item.max_accountants,
+      max_resources:
+        data.maxResources !== undefined
+          ? data.maxResources
+          : data.max_resources !== undefined
+            ? data.max_resources
+            : existing.Item.max_resources ?? null,
+      features:
+        data.features !== undefined
+          ? sanitizeFeatures(data.features)
+          : Array.isArray(existing.Item.features)
+            ? existing.Item.features
+            : [],
       updatedAt: new Date().toISOString(),
     };
     await this.client.send(
       new PutCommand({ TableName: this.tableName, Item: plan })
     );
-    return {
-      code: plan.code,
-      name: plan.name,
-      description: plan.description,
-      price_monthly: plan.price_monthly,
-      max_users: plan.max_users,
-      max_tellers: plan.max_tellers ?? null,
-      max_managers: plan.max_managers ?? null,
-      max_accountants: plan.max_accountants ?? null,
-    };
+    return planView(plan);
   }
 
   async listPlatformUsers() {

@@ -7,6 +7,7 @@ const promotionService = require('../services/promotionService');
 const customerService = require('../services/customerService');
 const bookingService = require('../services/bookingService');
 const { getAuthRepository } = require('../repositories/factory');
+const planAccessService = require('../services/planAccessService');
 
 const TENANT = 'shop-1';
 const NOW = new Date('2026-12-23T07:00:00.000Z');
@@ -50,6 +51,7 @@ beforeEach(() => {
     business_type: 'booking',
     venue_type: 'play_area',
   }));
+  mock.method(planAccessService, 'assertTenantHasFeature', async () => {});
 });
 
 test('add customer on check-in saves the guest name and phone to the customer list', async () => {
@@ -76,6 +78,69 @@ test('add customer on check-in saves the guest name and phone to the customer li
   assert.equal(booking.customer_id, 'cust-1');
   assert.equal(booking.customer_name, 'Maya');
   assert.equal(booking.customer_phone, '0771234567');
+});
+
+test('walk-in check-in automatically adds a new customer when name and phone are provided', async () => {
+  const created = [];
+  mock.method(customerService, 'create', async (_tenant, data) => {
+    created.push(data);
+    return { id: 'cust-auto', name: data.name, phone: data.phone };
+  });
+
+  const booking = await bookingService.createBooking(TENANT, {
+    resource_id: 'floor',
+    package_id: 'play',
+    people: 1,
+    customer_name: 'Maya',
+    customer_phone: '0771234567',
+    starts_at: '2026-12-23T10:00:00+02:00',
+    walk_in: true,
+  }, NOW);
+
+  assert.equal(created.length, 1);
+  assert.equal(booking.customer_id, 'cust-auto');
+});
+
+test('walk-in check-in links an existing phone without creating a duplicate', async () => {
+  mock.method(customerService, 'lookupByPhone', async () => ({
+    id: 'cust-existing',
+    name: 'Saved Maya',
+    phone: '0771234567',
+  }));
+  mock.method(customerService, 'create', async () => {
+    throw new Error('should not create');
+  });
+
+  const booking = await bookingService.createBooking(TENANT, {
+    resource_id: 'floor',
+    package_id: 'play',
+    people: 1,
+    customer_name: 'Maya',
+    customer_phone: '0771234567',
+    starts_at: '2026-12-23T10:00:00+02:00',
+    walk_in: true,
+  }, NOW);
+
+  assert.equal(booking.customer_id, 'cust-existing');
+  assert.equal(booking.customer_name, 'Saved Maya');
+});
+
+test('walk-in check-in without both customer details stays unlisted', async () => {
+  mock.method(customerService, 'create', async () => {
+    throw new Error('should not create');
+  });
+
+  const booking = await bookingService.createBooking(TENANT, {
+    resource_id: 'floor',
+    package_id: 'play',
+    people: 1,
+    customer_name: 'Maya',
+    starts_at: '2026-12-23T10:00:00+02:00',
+    walk_in: true,
+  }, NOW);
+
+  assert.equal(booking.customer_id, null);
+  assert.equal(booking.customer_name, 'Maya');
 });
 
 test('add customer on check-in needs the guest name and phone', async () => {

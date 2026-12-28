@@ -1,56 +1,28 @@
-const pool = require('../config/database');
+const planAccessService = require('../services/planAccessService');
 
 /**
- * Middleware to check if user's tenant plan includes the required feature
- * @param {string} featureCode - The feature code to check (e.g., 'INSTALLMENT_PLANS')
+ * Refuses the request unless the shop's SaaS plan includes `feature`.
+ * Tenant comes from the JWT. A plan with no features list allows every key.
  */
-const requireFeature = (featureCode) => {
+function requireFeature(feature) {
   return async (req, res, next) => {
     try {
-      const userId = req.user?.id;
-      if (!userId) {
-        return res.status(401).json({ error: 'Unauthorized' });
-      }
+      const tenantId = req.user?.tenantId ?? req.user?.tenant_id;
+      if (tenantId == null || tenantId === '' || String(tenantId) === '0') return next();
 
-      // Get user with tenant and plan information
-      const userResult = await pool.query(
-        `SELECT u.id, u.tenant_id, t.plan_id 
-         FROM users u 
-         JOIN tenants t ON u.tenant_id = t.id 
-         WHERE u.id = $1`,
-        [userId]
-      );
-
-      if (userResult.rows.length === 0) {
-        return res.status(401).json({ error: 'User not found' });
-      }
-
-      const { plan_id } = userResult.rows[0];
-
-      // Check if the plan has this feature
-      const featureResult = await pool.query(
-        `SELECT pf.plan_id 
-         FROM plan_features pf
-         JOIN features f ON pf.feature_id = f.id
-         WHERE pf.plan_id = $1 AND f.code = $2`,
-        [plan_id, featureCode]
-      );
-
-      if (featureResult.rows.length === 0) {
-        return res.status(403).json({ 
-          error: 'Feature not available in your plan',
-          feature: featureCode
+      const allowed = await planAccessService.tenantHasFeature(tenantId, feature);
+      if (!allowed) {
+        return res.status(403).json({
+          error: 'This feature is not included in your plan',
+          feature,
         });
       }
-
-      // Attach feature info to request
-      req.feature = featureCode;
-      next();
+      return next();
     } catch (error) {
-      console.error('Error in requireFeature middleware:', error);
-      res.status(500).json({ error: 'Internal server error' });
+      console.error('requireFeature error:', error);
+      return res.status(503).json({ error: 'Authorization is temporarily unavailable' });
     }
   };
-};
+}
 
 module.exports = requireFeature;

@@ -17,6 +17,7 @@ const {
   normalizeCashRefundApprovalThreshold,
 } = require('../utils/refundPolicy');
 const { normalizeCancelGraceMinutes } = require('../utils/cancelGrace');
+const { normalizeTaxMode } = require('../utils/salePricing');
 
 const SETTINGS_SK = 'SETTINGS';
 
@@ -41,6 +42,7 @@ const DEFAULTS = {
   currencySymbol: getCurrencyByCode(DEFAULT_CURRENCY_CODE).symbol,
   countryCode: DEFAULT_COUNTRY_CODE,
   taxRate: 0,
+  taxMode: 'none',
   lowStockThreshold: 15,
   receiptFooter: DEFAULT_RECEIPT.footer,
   dashboardWidgets: { ...DEFAULT_DASHBOARD_WIDGETS },
@@ -77,7 +79,12 @@ function normalizeSettings(item, tenantMeta) {
     countryCode: country.code,
     countryName: country.name,
     countryDialCode: country.dialCode,
-    taxRate: Number(item?.tax_rate ?? item?.taxRate ?? DEFAULTS.taxRate),
+    taxRate: (() => {
+      const n = Number(item?.tax_rate ?? item?.taxRate ?? DEFAULTS.taxRate);
+      if (!Number.isFinite(n) || n < 0) return 0;
+      return Math.min(n, 100);
+    })(),
+    taxMode: normalizeTaxMode(item?.tax_mode ?? item?.taxMode ?? DEFAULTS.taxMode),
     lowStockThreshold: Number(
       item?.low_stock_threshold ?? item?.lowStockThreshold ?? DEFAULTS.lowStockThreshold
     ),
@@ -144,6 +151,7 @@ async function updateForTenant(tenantId, payload) {
   }
 
   const taxRate = payload.taxRate != null ? Number(payload.taxRate) : current.taxRate;
+  const taxMode = payload.taxMode != null ? normalizeTaxMode(payload.taxMode) : current.taxMode;
   const lowStockThreshold =
     payload.lowStockThreshold != null
       ? Number(payload.lowStockThreshold)
@@ -187,7 +195,8 @@ async function updateForTenant(tenantId, payload) {
     currency_code: currencyCode,
     currency_symbol: currencySymbol,
     country_code: countryCode,
-    tax_rate: Number.isFinite(taxRate) ? taxRate : 0,
+    tax_rate: Number.isFinite(taxRate) ? Math.min(100, Math.max(0, taxRate)) : 0,
+    tax_mode: taxMode,
     low_stock_threshold: Number.isFinite(lowStockThreshold) ? lowStockThreshold : DEFAULTS.lowStockThreshold,
     receipt,
     receipt_footer: receipt.footer,

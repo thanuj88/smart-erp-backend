@@ -1,4 +1,5 @@
-const { PutCommand, GetCommand, QueryCommand, DeleteCommand } = require('@aws-sdk/lib-dynamodb');
+const { PutCommand, GetCommand, DeleteCommand } = require('@aws-sdk/lib-dynamodb');
+const queryAllItems = require('./queryAllItems');
 const { getDynamoClient } = require('../../config/dynamodb');
 const databaseConfig = require('../../config/dataStore');
 const {
@@ -24,27 +25,23 @@ class RbacDynamoRepository {
   }
 
   async listPermissions() {
-    const result = await this.client.send(
-      new QueryCommand({
-        TableName: this.tableName,
-        KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
-        ExpressionAttributeValues: { ':pk': PLATFORM_PK, ':sk': 'PERMISSION#' },
-      })
-    );
-    return (result.Items || [])
+    const items = await queryAllItems(this.client, {
+      TableName: this.tableName,
+      KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
+      ExpressionAttributeValues: { ':pk': PLATFORM_PK, ':sk': 'PERMISSION#' },
+    });
+    return items
       .map((i) => ({ code: i.code, name: i.name, category: i.category }))
       .sort((a, b) => `${a.category}${a.code}`.localeCompare(`${b.category}${b.code}`));
   }
 
   async listRoles() {
-    const result = await this.client.send(
-      new QueryCommand({
-        TableName: this.tableName,
-        KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
-        ExpressionAttributeValues: { ':pk': PLATFORM_PK, ':sk': 'ROLE#' },
-      })
-    );
-    return (result.Items || [])
+    const items = await queryAllItems(this.client, {
+      TableName: this.tableName,
+      KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
+      ExpressionAttributeValues: { ':pk': PLATFORM_PK, ':sk': 'ROLE#' },
+    });
+    return items
       .map((i) => ({
         code: i.code,
         name: i.name,

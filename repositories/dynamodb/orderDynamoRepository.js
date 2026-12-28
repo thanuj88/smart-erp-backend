@@ -14,7 +14,8 @@ const promotionDynamoRepository = require('./promotionDynamoRepository');
 const { resolveOrderNumber, normalizeOrderNumber } = require('../../utils/orderId');
 const { savePrivateWitnessImage, discardWitnessImage } = require('../../utils/privateUpload');
 const { MAX_INSTALLMENT_LINES, mergeInstallmentLines } = require('../../utils/installmentLines');
-const { priceBill, bookedUnitPrice, saleChargeFields, readChargeInput, roundMoney } = require('../../utils/salePricing');
+const { priceBill, bookedUnitPrice, saleChargeFields, billChargeSummary, readChargeInput, roundMoney, returnedLineTax } = require('../../utils/salePricing');
+const tenantSettingsService = require('../../services/tenantSettingsService');
 const { discountAuditFields } = require('../../utils/discountPolicy');
 const { authorizeSaleDiscount } = require('../../services/discountApprovalService');
 const { filterTellerSales } = require('../../utils/tellerSales');
@@ -61,8 +62,9 @@ class OrderDynamoRepository extends BaseDynamoRepository {
     const buy = Number(sale.buying_price) || 0;
     if (buy > 0) return buy * qty;
     const total = Number(sale.total) || 0;
+    const tax = Number(sale.tax_amount) || 0;
     const profit = Number(sale.profit) || 0;
-    return Math.max(0, total - profit);
+    return Math.max(0, total - tax - profit);
   }
 
   _saleRevenue(sale) {
@@ -233,6 +235,9 @@ class OrderDynamoRepository extends BaseDynamoRepository {
         itemsTotal: sales.reduce((sum, sale) => sum + (Number(sale.list_total) || 0), 0) || total,
         shippingAmount: Number(first.shipping_amount) || 0,
         discountAmount: Number(first.discount_amount) || 0,
+        taxAmount: sales.reduce((sum, sale) => sum + (Number(sale.tax_amount) || 0), 0),
+        taxRate: Number(first.tax_rate) || 0,
+        taxMode: first.tax_mode || 'none',
         grandTotal: total,
       },
       replayed: true,
@@ -240,11 +245,15 @@ class OrderDynamoRepository extends BaseDynamoRepository {
   }
 
   async _priceLines(tenantId, resolvedLines, chargeInput) {
-    const promotions = await promotionDynamoRepository.getActive(
-      tenantId,
-      promotionDynamoRepository.localToday()
-    );
-    return priceBill(resolvedLines, promotions, chargeInput);
+    const [promotions, settings] = await Promise.all([
+      promotionDynamoRepository.getActive(tenantId, promotionDynamoRepository.localToday()),
+      tenantSettingsService.getForTenant(tenantId),
+    ]);
+    return priceBill(resolvedLines, promotions, {
+      ...chargeInput,
+      taxMode: settings.taxMode,
+      taxRate: settings.taxRate,
+    });
   }
 
   /**
@@ -433,12 +442,7 @@ class OrderDynamoRepository extends BaseDynamoRepository {
       sale: sales[0],
       sales,
       total: priced.grandTotal,
-      charges: {
-        itemsTotal: priced.itemsTotal,
-        shippingAmount: priced.shippingAmount,
-        discountAmount: priced.discountAmount,
-        grandTotal: priced.grandTotal,
-      },
+      charges: billChargeSummary(priced),
       replayed: false,
     };
   }
@@ -690,12 +694,7 @@ class OrderDynamoRepository extends BaseDynamoRepository {
       plan: installmentPlanDynamoRepository.fromRecord(planRecord),
       payments: paymentRecords.map((record) => installmentPaymentDynamoRepository.fromRecord(record)),
       total: priced.grandTotal,
-      charges: {
-        itemsTotal: priced.itemsTotal,
-        shippingAmount: priced.shippingAmount,
-        discountAmount: priced.discountAmount,
-        grandTotal: priced.grandTotal,
-      },
+      charges: billChargeSummary(priced),
     };
   }
 
@@ -726,6 +725,11 @@ class OrderDynamoRepository extends BaseDynamoRepository {
     const cashReturnProfit = salesInPeriod
       .filter((s) => this._isReturnSale(s))
       .reduce((sum, sale) => sum + (Number(sale.profit) || 0), 0);
+    const cashTax =
+      cashSales.reduce((sum, sale) => sum + (Number(sale.tax_amount) || 0), 0) +
+      salesInPeriod
+        .filter((s) => this._isReturnSale(s))
+        .reduce((sum, sale) => sum + (Number(sale.tax_amount) || 0), 0);
     const tellerSaleIds = new Set(allSales.filter(matchesTeller).map((s) => String(s.id)));
 
     const downPaymentIncome = plans.reduce((sum, plan) => {
@@ -756,6 +760,7 @@ class OrderDynamoRepository extends BaseDynamoRepository {
       total_items_sold: regularSales.reduce((sum, sale) => sum + (sale.quantity || 0), 0),
       total_profit:
         cashSales.reduce((sum, sale) => sum + (Number(sale.profit) || 0), 0) + cashReturnProfit,
+      total_tax: roundMoney(cashTax),
       down_payment_income: downPaymentIncome,
       installment_income: installmentIncome,
       total_actual_income: cashRevenue + downPaymentIncome + installmentIncome,
@@ -1034,6 +1039,9 @@ class OrderDynamoRepository extends BaseDynamoRepository {
         !(Number(sale.returned_qty) > 0) &&
         Number.isFinite(Number(sale.total));
       const lineTotal = fullLine ? roundMoney(Number(sale.total)) : roundMoney(sale.unit_price * qty);
+      const taxAmount = fullLine
+        ? roundMoney(Number(sale.tax_amount) || 0)
+        : returnedLineTax(sale, qty);
       returnLines.push({
         sale_id: sale.id,
         item_id: sale.item_id,
@@ -1042,6 +1050,9 @@ class OrderDynamoRepository extends BaseDynamoRepository {
         unit_price: sale.unit_price,
         unit_profit: sale.unit_profit,
         line_total: lineTotal,
+        tax_rate: Number(sale.tax_rate) || 0,
+        tax_amount: taxAmount,
+        tax_mode: sale.tax_mode || 'none',
         previous_returned: sale.returned_qty,
         buying_price: sale.buying_price,
         selling_price: sale.selling_price ?? sale.price ?? sale.unit_price,
@@ -1081,6 +1092,7 @@ class OrderDynamoRepository extends BaseDynamoRepository {
     }
 
     const refundValue = returnLines.reduce((sum, line) => sum + line.line_total, 0);
+    const refundTax = roundMoney(returnLines.reduce((sum, line) => sum + (Number(line.tax_amount) || 0), 0));
     const remainingAfter = order.lines.map((line) => {
       const returning = returnLines.find((row) => String(row.sale_id) === String(line.id));
       return (line.returnable_qty || 0) - (returning?.qty || 0);
@@ -1118,6 +1130,9 @@ class OrderDynamoRepository extends BaseDynamoRepository {
       sales_receipt_id: approval?.salesReceiptId ? String(approval.salesReceiptId).trim() : null,
       refund_cash: refundCash,
       refund_value: refundValue,
+      refund_tax: refundTax,
+      tax_mode: returnLines[0]?.tax_mode || 'none',
+      tax_rate: returnLines[0]?.tax_rate || 0,
       replacement_qty: type === 'warranty' ? returnLines.reduce((sum, line) => sum + line.qty, 0) : 0,
       installment_adjustment: installmentAdjustment,
       lines: returnLines.map(({ previous_returned, ...line }) => line),
@@ -1255,6 +1270,9 @@ class OrderDynamoRepository extends BaseDynamoRepository {
           selling_price: line.selling_price,
           price: line.unit_price,
           total: -cashOut,
+          tax_rate: Number(line.tax_rate) || 0,
+          tax_amount: cashOut && lineTotal > 0 ? -roundMoney((Number(line.tax_amount) || 0) * cashOut / lineTotal) : 0,
+          tax_mode: line.tax_mode || 'none',
           profit: lineTotal > 0 && cashOut ? -((unitProfit * line.qty * cashOut) / lineTotal) : 0,
           payment_type: returnType === 'cash' ? 'cash' : 'return',
           is_return: true,

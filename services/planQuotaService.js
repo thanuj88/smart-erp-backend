@@ -54,12 +54,46 @@ function buildQuotaError(plan, role, limit) {
   return err;
 }
 
+async function countTenantUsers(tenantId) {
+  const users = await getAuthRepository().getStaffUsers(tenantId);
+  return users.length;
+}
+
+function buildUserQuotaError(plan, limit) {
+  const planName = plan?.name || plan?.code || 'current';
+  const err = new Error(
+    `Your "${planName}" plan allows up to ${limit} user account(s). Upgrade your plan or remove an existing user before adding another.`
+  );
+  err.statusCode = 403;
+  return err;
+}
+
+function buildResourceQuotaError(plan, limit) {
+  const planName = plan?.name || plan?.code || 'current';
+  const err = new Error(
+    `Your "${planName}" plan allows up to ${limit} resource(s). Upgrade your plan or remove an existing resource before adding another.`
+  );
+  err.statusCode = 403;
+  err.status = 403;
+  return err;
+}
+
 async function assertCanAddStaff(tenantId, role) {
+  const plan = await getTenantPlan(tenantId);
+  if (plan) {
+    const userLimit = planLimit(plan, 'max_users');
+    if (userLimit !== null) {
+      const currentUsers = await countTenantUsers(tenantId);
+      if (currentUsers >= userLimit) {
+        throw buildUserQuotaError(plan, userLimit);
+      }
+    }
+  }
+
   const normalized = normalizeRole(role);
   const field = ROLE_LIMIT_FIELD[normalized];
   if (!field) return;
 
-  const plan = await getTenantPlan(tenantId);
   if (!plan) return;
 
   const limit = planLimit(plan, field);
@@ -69,6 +103,20 @@ async function assertCanAddStaff(tenantId, role) {
   const current = counts[normalized] || 0;
   if (current >= limit) {
     throw buildQuotaError(plan, normalized, limit);
+  }
+}
+
+async function assertCanAddResource(tenantId) {
+  const plan = await getTenantPlan(tenantId);
+  if (!plan) return;
+
+  const limit = planLimit(plan, 'max_resources');
+  if (limit === null) return;
+
+  const resourceRepository = require('../repositories/dynamodb/resourceDynamoRepository');
+  const current = (await resourceRepository.getAll(tenantId)).length;
+  if (current >= limit) {
+    throw buildResourceQuotaError(plan, limit);
   }
 }
 
@@ -97,6 +145,8 @@ async function assertCanAssignRole(tenantId, newRole, previousRole = null) {
 module.exports = {
   getTenantPlan,
   countStaffByRole,
+  countTenantUsers,
   assertCanAddStaff,
   assertCanAssignRole,
+  assertCanAddResource,
 };

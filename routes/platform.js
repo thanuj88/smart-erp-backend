@@ -27,6 +27,7 @@ router.patch('/tenants/:id/status', requirePermission(PERMISSIONS.TENANTS_MANAGE
 router.patch('/tenants/:id/business-type', requirePermission(PERMISSIONS.TENANTS_MANAGE), platformController.updateBusinessType);
 
 // SaaS plans
+router.get('/features', requirePermission(...platform), platformController.listFeatures);
 router.get('/plans', requirePermission(...platform), platformController.listPlans);
 router.post('/plans', requirePermission(PERMISSIONS.PLATFORM_MANAGE), platformController.createPlan);
 router.put('/plans/:code', requirePermission(PERMISSIONS.PLATFORM_MANAGE), platformController.updatePlan);
