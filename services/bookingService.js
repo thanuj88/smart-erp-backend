@@ -356,7 +356,11 @@ function bookingHoldsWindow(booking, from, to, now, holdLate = true) {
     const offset = parseWall(booking.checked_in_at || booking.starts_at).offsetMinutes;
     if (wallFromInstant(from, offset).date === wallFromInstant(now, offset).date) return true;
   }
-  return holdLate && WAITING_STATUSES.has(booking.status) && start <= now && from <= now && to > now;
+  if (!holdLate || !WAITING_STATUSES.has(booking.status) || start > now || from > now || to <= now) {
+    return false;
+  }
+  const bookingOffset = parseWall(booking.starts_at).offsetMinutes;
+  return wallFromInstant(from, bookingOffset).date === parseWall(booking.starts_at).date;
 }
 
 function heldPeople(booking, resource) {
@@ -544,7 +548,8 @@ async function createBooking(tenantId, input, now = new Date()) {
   await assertWindowCapacity(tenantId, resource, startsAt, plannedEndsAt, slotPeople, now, walkIn);
 
   let customer = await customerFromInput(tenantId, input);
-  if (wantsListedCustomer(input)) {
+  const hasWalkInCustomerDetails = walkIn && customer.customer_name && customer.customer_phone;
+  if (wantsListedCustomer(input) || hasWalkInCustomerDetails) {
     customer = await listCustomerFromBooking(tenantId, customer, { walkIn, eventVenue });
   }
   const childName = textField(input.childName || input.child_name, 80);
