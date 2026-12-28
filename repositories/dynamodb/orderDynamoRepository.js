@@ -251,7 +251,7 @@ class OrderDynamoRepository extends BaseDynamoRepository {
     ]);
     return priceBill(resolvedLines, promotions, {
       ...chargeInput,
-      taxMode: settings.taxMode,
+      taxMode: chargeInput.taxMode || settings.taxMode,
       taxRate: settings.taxRate,
     });
   }
@@ -290,6 +290,7 @@ class OrderDynamoRepository extends BaseDynamoRepository {
           quantity,
           lineType: 'service',
           bookingId: line.bookingId || line.booking_id || null,
+          paymentMethod: line.paymentMethod || line.payment_method || null,
           item: {
             name,
             selling_price: unit,
@@ -338,13 +339,14 @@ class OrderDynamoRepository extends BaseDynamoRepository {
         buying_price: item.buying_price,
         ...saleChargeFields(line, priced),
         ...discountAuditFields(discountDecision),
-        payment_type: 'cash',
+        payment_type: line.lineType === 'service' && line.paymentMethod === 'card' ? 'card' : 'cash',
         returned_qty: 0,
         ...this._categoryFromProduct(item),
         ...(line.lineType === 'service'
           ? {
               line_type: 'service',
               booking_id: line.bookingId ? String(line.bookingId) : null,
+              ...(line.paymentMethod ? { payment_method: line.paymentMethod } : {}),
             }
           : {}),
         order_number: resolvedOrderNumber,
@@ -702,9 +704,9 @@ class OrderDynamoRepository extends BaseDynamoRepository {
     return Boolean(sale?.is_return || sale?.return_flag);
   }
 
-  _isCashSale(sale) {
+  _isCollectedSale(sale) {
     if (this._isReturnSale(sale)) return false;
-    return (sale.payment_type || 'cash') === 'cash';
+    return ['cash', 'card'].includes(String(sale.payment_type || 'cash').toLowerCase());
   }
 
   async _buildIncomeSummary(tenantId, dateFilter, tellerId, isAdmin = true) {
@@ -718,15 +720,15 @@ class OrderDynamoRepository extends BaseDynamoRepository {
     const matchesTeller = (sale) => isAdmin || String(sale.teller_id) === String(tellerId);
     const salesInPeriod = allSales.filter((s) => dateFilter(s.sale_date) && matchesTeller(s));
     const regularSales = salesInPeriod.filter((s) => !this._isReturnSale(s));
-    const cashSales = regularSales.filter((s) => this._isCashSale(s));
-    const cashReturnTotal = salesInPeriod
+    const collectedSales = regularSales.filter((s) => this._isCollectedSale(s));
+    const returnTotal = salesInPeriod
       .filter((s) => this._isReturnSale(s))
       .reduce((sum, sale) => sum + (Number(sale.total) || 0), 0);
-    const cashReturnProfit = salesInPeriod
+    const returnProfit = salesInPeriod
       .filter((s) => this._isReturnSale(s))
       .reduce((sum, sale) => sum + (Number(sale.profit) || 0), 0);
-    const cashTax =
-      cashSales.reduce((sum, sale) => sum + (Number(sale.tax_amount) || 0), 0) +
+    const collectedTax =
+      collectedSales.reduce((sum, sale) => sum + (Number(sale.tax_amount) || 0), 0) +
       salesInPeriod
         .filter((s) => this._isReturnSale(s))
         .reduce((sum, sale) => sum + (Number(sale.tax_amount) || 0), 0);
@@ -749,24 +751,24 @@ class OrderDynamoRepository extends BaseDynamoRepository {
       return sum + collected;
     }, 0);
 
-    const cashRevenue =
-      cashSales.reduce((sum, sale) => sum + (Number(sale.total) || 0), 0) + cashReturnTotal;
+    const collectedRevenue =
+      collectedSales.reduce((sum, sale) => sum + (Number(sale.total) || 0), 0) + returnTotal;
     const totalPurchase = regularSales.reduce((sum, sale) => sum + this._saleCost(sale), 0);
 
     const summary = {
-      total_sales: cashSales.length,
-      total_revenue: cashRevenue,
+      total_sales: collectedSales.length,
+      total_revenue: collectedRevenue,
       total_purchase: totalPurchase,
       total_items_sold: regularSales.reduce((sum, sale) => sum + (sale.quantity || 0), 0),
       total_profit:
-        cashSales.reduce((sum, sale) => sum + (Number(sale.profit) || 0), 0) + cashReturnProfit,
-      total_tax: roundMoney(cashTax),
+        collectedSales.reduce((sum, sale) => sum + (Number(sale.profit) || 0), 0) + returnProfit,
+      total_tax: roundMoney(collectedTax),
       down_payment_income: downPaymentIncome,
       installment_income: installmentIncome,
-      total_actual_income: cashRevenue + downPaymentIncome + installmentIncome,
+      total_actual_income: collectedRevenue + downPaymentIncome + installmentIncome,
     };
 
-    // Store-wide profit is cash-sales profit after operating expenses. Teller-scoped
+    // Store-wide profit is collected sales profit after operating expenses. Teller-scoped
     // summaries stay on that teller's sales and do not absorb shop rent or bills.
     if (!isAdmin) return { ...summary, total_expenses: 0, gross_profit: summary.total_profit };
     return applyExpensesToSummary(summary, sumExpenses(expenses, dateFilter));

@@ -24,7 +24,7 @@ beforeEach(() => {
   });
 });
 
-test('a play area gets a shared hall, an exclusive party room and packages linked to them', async () => {
+test('a play area gets linked packages with an advance share', async () => {
   const result = await seedStarter('shop-1', 'play_area');
   assert.deepEqual(result, { resources: 2, packages: 2 });
   assert.equal(resources[0].booking_mode, 'shared');
@@ -33,15 +33,20 @@ test('a play area gets a shared hall, an exclusive party room and packages linke
   assert.deepEqual(packages[1].resource_ids, ['r2']);
   assert.ok(resources.every((row) => row.starter === true));
   assert.ok(packages.every((row) => row.starter === true && row.base_price === 0));
-  assert.ok(packages.every((row) => row.advance_percent === 0));
+  assert.ok(packages.every((row) => row.advance_percent === 25));
 });
 
-test('sports courts are booked whole', async () => {
+test('a party venue starts its booking packages with an advance share', async () => {
+  await seedStarter('shop-1', 'party_venue');
+  assert.ok(packages.every((row) => row.advance_percent === 25));
+});
+
+test('sports court packages support an advance', async () => {
   await seedStarter('shop-1', 'sports_courts');
   assert.deepEqual(resources.map((row) => row.name), ['Court 1', 'Court 2']);
   assert.ok(resources.every((row) => row.booking_mode === 'exclusive'));
   assert.deepEqual(packages[0].resource_ids, ['r1', 'r2']);
-  assert.equal(packages[0].advance_percent, 0);
+  assert.equal(packages[0].advance_percent, 25);
 });
 
 test('a shop that already has resources is left alone', async () => {

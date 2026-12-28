@@ -147,6 +147,21 @@ test('a group bigger than the places left is refused, a group that fits is not',
   assert.equal(slot('SLOTCAP#hall#2026-12-14#1030').used, 10);
 });
 
+test('editing a shared booking updates the number of held places', async () => {
+  const booking = await book('hall', 6);
+  const updated = await bookingService.updateBooking(TENANT, booking.id, {
+    resource_id: 'hall',
+    package_id: 'p1',
+    people: 8,
+    starts_at: START,
+    status: 'pending',
+  }, NOW);
+
+  assert.equal(updated.people, 8);
+  assert.equal(slot('SLOTCAP#hall#2026-12-14#1000').used, 8);
+  await assert.rejects(book('hall', 3), (error) => error.status === 409 && error.available === 2);
+});
+
 test('cancelling and marking a no-show give the places back', async () => {
   const big = await book('hall', 8);
   const small = await book('hall', 2);

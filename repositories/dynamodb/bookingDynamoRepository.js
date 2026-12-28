@@ -79,7 +79,7 @@ class BookingDynamoRepository extends BaseDynamoRepository {
       : this.deleteSlot(tenantId, sk);
   }
 
-  updateAction(tenantId, id, data, condition) {
+  updateAction(tenantId, id, data, condition, conditionValues = {}) {
     const names = {};
     const values = { ':updatedAt': new Date().toISOString() };
     const sets = ['updatedAt = :updatedAt'];
@@ -97,7 +97,7 @@ class BookingDynamoRepository extends BaseDynamoRepository {
         Key: { PK: this.pk(tenantId), SK: this.sk(id) },
         UpdateExpression: `SET ${sets.join(', ')}`,
         ...(Object.keys(names).length ? { ExpressionAttributeNames: names } : {}),
-        ExpressionAttributeValues: values,
+        ExpressionAttributeValues: { ...values, ...conditionValues },
         ConditionExpression: condition || 'attribute_exists(PK)',
       },
     };
@@ -174,15 +174,61 @@ class BookingDynamoRepository extends BaseDynamoRepository {
     return this.fromRecord(record);
   }
 
-  async replaceSlots(tenantId, booking, data, nextSlotSks) {
+  deleteWithSlots(tenantId, booking) {
+    return this.commit([
+      {
+        Delete: {
+          TableName: this.tableName,
+          Key: { PK: this.pk(tenantId), SK: this.sk(booking.id) },
+          ConditionExpression: 'attribute_exists(PK)',
+        },
+      },
+      ...(booking.slot_sks || []).map((sk) => this.releaseSlot(tenantId, sk, booking)),
+    ]);
+  }
+
+  resizeSharedSlot(tenantId, sk, booking, peopleDelta) {
+    const update = {
+      TableName: this.tableName,
+      Key: { PK: this.pk(tenantId), SK: sk },
+      UpdateExpression: 'ADD #used :delta SET entityType = :type, tenantId = :tenant, resource_id = :resource, #capacity = :capacity',
+      ExpressionAttributeNames: { '#used': 'used', '#capacity': 'capacity' },
+      ExpressionAttributeValues: {
+        ':delta': peopleDelta,
+        ':type': ENTITY.SLOT,
+        ':tenant': String(tenantId),
+        ':resource': String(booking.resource_id),
+        ':capacity': Math.max(peopleDelta, Number(booking.capacity) || peopleDelta),
+      },
+    };
+    if (peopleDelta > 0) {
+      update.ConditionExpression = 'attribute_exists(#used) AND #used <= :max';
+      update.ExpressionAttributeValues[':max'] = update.ExpressionAttributeValues[':capacity'] - peopleDelta;
+    }
+    return { Update: update };
+  }
+
+  async replaceSlots(tenantId, booking, data, nextSlotSks, condition, conditionValues) {
     const previous = new Set(booking.slot_sks || []);
     const next = new Set(nextSlotSks);
-    const actions = [this.updateAction(tenantId, booking.id, { ...data, slot_sks: nextSlotSks })];
+    const updatedBooking = { ...booking, ...data };
+    const actions = [
+      this.updateAction(tenantId, booking.id, { ...data, slot_sks: nextSlotSks }, condition, conditionValues),
+    ];
     for (const sk of previous) {
       if (!next.has(sk)) actions.push(this.releaseSlot(tenantId, sk, booking));
     }
     for (const sk of next) {
       if (!previous.has(sk)) actions.push(this.takeSlot(tenantId, sk, booking));
+    }
+    const previousPeople = Number(booking.slot_people ?? booking.people) || 1;
+    const nextPeople = Number(updatedBooking.slot_people ?? updatedBooking.people) || 1;
+    if (previousPeople !== nextPeople) {
+      for (const sk of previous) {
+        if (next.has(sk) && String(sk).startsWith('SLOTCAP#')) {
+          actions.push(this.resizeSharedSlot(tenantId, sk, updatedBooking, nextPeople - previousPeople));
+        }
+      }
     }
     await this.commit(actions);
     return this.getById(tenantId, booking.id);

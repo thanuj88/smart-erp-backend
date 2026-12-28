@@ -192,6 +192,8 @@ test('add customer on a new booking uses the parent name and phone', async () =>
     add_customer: true,
     starts_at: '2026-12-23T11:00:00+02:00',
     agreed_price: 1000,
+    advance_paid: 250,
+    advance_method: 'cash',
     status: 'confirmed',
   }, NOW);
 

@@ -381,11 +381,12 @@ async function releaseClosedSlots(tenantId) {
   }
 }
 
-async function assertWindowCapacity(tenantId, resource, startsAt, endsAt, slotPeople, now, holdLate = true) {
+async function assertWindowCapacity(tenantId, resource, startsAt, endsAt, slotPeople, now, holdLate = true, exceptId = null) {
   const from = Date.parse(startsAt);
   const to = Date.parse(endsAt);
   const nowMs = now.getTime();
   const holding = (await bookingRepository.list(tenantId)).filter((booking) => (
+    (!exceptId || String(booking.id) !== String(exceptId)) &&
     String(booking.resource_id) === String(resource.id) && bookingHoldsWindow(booking, from, to, nowMs, holdLate)
   ));
   const capacity = Number(resource.capacity) || slotPeople;
@@ -485,7 +486,30 @@ async function assignCheckinCode(tenantId, bookingId, now = new Date()) {
   return { checkin_code: free, checkin_code_until: availableAt };
 }
 
-async function createBooking(tenantId, input, now = new Date()) {
+function bookingPaymentLine(booking, amount, paymentMethod, label) {
+  return {
+    lineType: 'service',
+    name: `${booking.package_name || 'Booking'} ${label}`,
+    unitPrice: amount,
+    quantity: 1,
+    bookingId: booking.id,
+    categoryName: 'Bookings',
+    paymentMethod,
+  };
+}
+
+async function recordBookingPayment(tenantId, user, booking, amount, paymentMethod, idempotencyKey, label) {
+  return getOrderRepository().processCashSale(tenantId, user, {
+    lines: [bookingPaymentLine(booking, amount, paymentMethod, label)],
+    idempotencyKey,
+    customerId: booking.customer_id,
+    customerName: booking.customer_name,
+    customerPhone: booking.customer_phone,
+    taxMode: 'inclusive',
+  });
+}
+
+async function createBooking(tenantId, input, now = new Date(), user = null) {
   const setup = await loadSetup(tenantId);
   const walkIn = input.walkIn === true || input.walk_in === true;
   const eventBooking = input.eventBooking === true || input.event_booking === true;
@@ -611,9 +635,11 @@ async function createBooking(tenantId, input, now = new Date()) {
     status,
     deposit: advancePaid,
     advance_paid: advancePaid,
+    paid_amount: advancePaid,
     advance_method: advancePaid > 0 ? (advanceMethod || 'cash') : '',
     agreed_price: agreedPrice,
     advance_percent: share,
+    event_booking: eventBooking,
     notes: input.notes ? String(input.notes).slice(0, 500) : null,
     answers,
     checked_in_at: walkIn ? startsAt : null,
@@ -643,11 +669,262 @@ async function createBooking(tenantId, input, now = new Date()) {
   }
   try {
     const created = await bookingRepository.createWithSlots(tenantId, id, data, keys);
-    return decorateBooking(tenantId, created, now);
+    const booking = await decorateBooking(tenantId, created, now);
+    if (!takeAdvance || advancePaid <= 0 || !user) return booking;
+    try {
+      const paymentReceipt = await recordBookingPayment(
+        tenantId,
+        user,
+        created,
+        advancePaid,
+        advanceMethod || 'cash',
+        `booking-advance-${id}`,
+        'advance'
+      );
+      return { ...booking, payment_receipt: paymentReceipt };
+    } catch (error) {
+      await bookingRepository.deleteWithSlots(tenantId, created);
+      throw error;
+    }
   } catch (error) {
     if (assigned) await bookingRepository.releaseCheckinCode(tenantId, assigned.checkin_code, id);
     throw error;
   }
+}
+
+async function updateBooking(tenantId, id, input, now = new Date()) {
+  const current = await requireOpen(tenantId, id);
+  if (!WAITING_STATUSES.has(current.status)) throw bad('Only a pending or reserved booking can be edited');
+
+  const setup = await loadSetup(tenantId);
+  const pkg = activePackage(setup.packages, input.packageId || input.package_id || current.package_id);
+  const linked = (pkg.resource_ids || []).map(String);
+  const liveLinked = linked.find((resourceId) => setup.resources.some((item) => String(item.id) === resourceId));
+  const resource = activeResource(
+    setup.resources,
+    input.resourceId || input.resource_id || current.resource_id || liveLinked
+  );
+  if (!packageSoldOnResource(pkg, resource.id, setup.resources)) {
+    throw bad('This package is not sold on that zone');
+  }
+
+  const startsAt = input.startsAt || input.starts_at;
+  if (!startsAt) throw bad('starts_at is required');
+  parseWall(startsAt);
+  if (Date.parse(startsAt) < now.getTime()) throw bad('Choose a date and time that have not passed');
+  assertWithinHours(resource.opening_hours, startsAt);
+
+  const childCount = input.childCount ?? input.child_count ?? current.child_count;
+  const adultCount = input.adultCount ?? input.adult_count ?? current.adult_count;
+  const countedPeople = childCount != null || adultCount != null
+    ? (Number(childCount) || 0) + (Number(adultCount) || 0)
+    : null;
+  const people = asWhole(countedPeople ?? input.people ?? current.people ?? pkg.included_people ?? 1, 'people', 1);
+  const capacity = Number(resource.capacity) || people;
+  if (people > capacity) throw bad('This zone cannot take that many people');
+
+  const plannedEndsAt = addMinutes(startsAt, pkg.base_minutes);
+  const bookingMode = resource.booking_mode === 'shared' ? 'shared' : 'exclusive';
+  const exclusive = input.exclusive != null ? Boolean(input.exclusive) : current.exclusive === true;
+  const bookWhole = pkg.book_whole === true || exclusive;
+  const slotPeople = bookWhole && bookingMode === 'shared' ? capacity : people;
+
+  await releaseClosedSlots(tenantId);
+  await assertWindowCapacity(
+    tenantId,
+    resource,
+    startsAt,
+    plannedEndsAt,
+    slotPeople,
+    now,
+    false,
+    current.id
+  );
+
+  const meta = current.event_booking || input.event_booking
+    ? await getAuthRepository().getTenantMeta(tenantId)
+    : null;
+  const eventBooking = current.event_booking === true || input.event_booking === true;
+  const eventVenue = eventBooking && isEventVenue(meta?.venue_type);
+  const takeAdvance = eventBooking && usesBookingAdvance(meta?.venue_type);
+  if (eventVenue && childCount != null) {
+    asWhole(childCount, 'Children', 0);
+    if (Number(childCount) > 20) throw bad('Children must be a whole number from 0 to 20');
+  }
+  if (eventVenue && adultCount != null) asWhole(adultCount, 'Adults', 0);
+
+  const customer = await customerFromInput(tenantId, {
+    ...input,
+    customer_id: input.customer_id ?? current.customer_id,
+    customer_name: input.customer_name ?? current.customer_name,
+    customer_phone: input.customer_phone ?? current.customer_phone,
+  });
+  const childName = textField(input.childName ?? input.child_name ?? current.child_name, 80);
+  if (eventBooking) {
+    if (!customer.customer_name) throw bad(eventVenue ? 'Parent / customer is required' : 'Customer is required');
+    if (!customer.customer_phone) throw bad('Phone is required');
+    if (eventVenue && !childName) throw bad('Birthday child / event is required');
+  }
+
+  const agreedPrice = asMoney(
+    input.agreedPrice ?? input.agreed_price ?? current.agreed_price ?? pkg.base_price ?? 0,
+    'Total agreed price'
+  );
+  const paidAmount = asMoney(current.paid_amount ?? current.advance_paid ?? 0, 'Paid amount');
+  if (paidAmount > agreedPrice) throw bad('The agreed price cannot be less than the amount already paid');
+  const requestedStatus = String(input.status || current.status).toLowerCase();
+  const status = requestedStatus === 'confirmed' || requestedStatus === 'reserved' ? 'reserved' : 'pending';
+  const advancePercent = takeAdvance ? advancePercentOf(pkg) : 0;
+  if (takeAdvance && status === 'reserved' && Number(current.advance_paid || 0) < requiredAdvance(agreedPrice || pkg.base_price, advancePercent)) {
+    throw bad(`The advance must be at least ${advancePercent}% of the package price`);
+  }
+  if (eventBooking && eventVenue) await assertEventGap(tenantId, resource.id, startsAt, plannedEndsAt, current.id);
+
+  const priorAnswers = Object.fromEntries((current.answers || []).map((answer) => [answer.id, answer.value]));
+  const answers = readAnswers(pkg.questions, input.answers ?? priorAnswers);
+  const nextBooking = {
+    ...current,
+    resource_id: String(resource.id),
+    resource_name: resource.name,
+    package_id: String(pkg.id),
+    package_name: pkg.name,
+    ...customer,
+    child_name: childName || null,
+    child_count: childCount != null && childCount !== '' ? Number(childCount) : null,
+    adult_count: adultCount != null && adultCount !== '' ? Number(adultCount) : null,
+    starts_at: startsAt,
+    planned_ends_at: plannedEndsAt,
+    service_date: parseWall(startsAt).date,
+    people,
+    slot_people: slotPeople,
+    book_whole: bookWhole,
+    exclusive,
+    booking_mode: bookingMode,
+    capacity,
+    status,
+    agreed_price: agreedPrice,
+    advance_percent: advancePercent,
+    notes: input.notes != null ? String(input.notes).slice(0, 500) : current.notes,
+    answers,
+    base_price: Number(pkg.base_price) || 0,
+    base_minutes: pkg.base_minutes,
+    extension_minutes: pkg.extension_minutes,
+    extension_price: Number(pkg.extension_price) || 0,
+    grace_minutes: pkg.grace_minutes,
+    included_people: pkg.included_people,
+    price_per_extra_person: Number(pkg.price_per_extra_person) || 0,
+    slot_minutes: setup.slotMinutes,
+    event_booking: eventBooking,
+  };
+  const keys = lockKeys(nextBooking, startsAt, plannedEndsAt);
+  const updated = await bookingRepository.replaceSlots(tenantId, current, nextBooking, keys);
+  return decorateBooking(tenantId, updated, now);
+}
+
+async function payBookingBalance(tenantId, user, id, input = {}, now = new Date()) {
+  const booking = await requireOpen(tenantId, id);
+  if (!WAITING_STATUSES.has(booking.status)) throw bad('Only a pending or reserved booking can be paid');
+  const agreedPrice = asMoney(booking.agreed_price || 0, 'Total agreed price');
+  const paidAmount = asMoney(booking.paid_amount ?? booking.advance_paid ?? 0, 'Paid amount');
+  const balance = Math.round((agreedPrice - paidAmount) * 100) / 100;
+  if (balance <= 0) throw bad('This booking has no remaining balance');
+  const paymentMethod = String(input.paymentMethod || input.payment_method || 'cash').toLowerCase();
+  if (!['cash', 'card'].includes(paymentMethod)) throw bad('Choose cash or card for the payment');
+
+  const paidCents = Math.round(paidAmount * 100);
+  const totalCents = Math.round(agreedPrice * 100);
+  const keyId = String(id).replace(/[^A-Za-z0-9_-]/g, '').slice(-60);
+  const paymentReceipt = await recordBookingPayment(
+    tenantId,
+    user,
+    booking,
+    balance,
+    paymentMethod,
+    `booking-balance-${keyId}-${paidCents}-${totalCents}`,
+    'balance payment'
+  );
+  const condition = 'attribute_exists(PK) AND (attribute_not_exists(paid_amount) OR paid_amount = :expected)';
+  let updated;
+  try {
+    updated = await bookingRepository.replaceSlots(
+      tenantId,
+      booking,
+      { paid_amount: agreedPrice },
+      booking.slot_sks || [],
+      condition,
+      { ':expected': paidAmount }
+    );
+  } catch (error) {
+    if (error.name === 'TransactionCanceledException') {
+      throw bad('This booking balance changed. Refresh the reservation and try again.', 409);
+    }
+    throw error;
+  }
+  return {
+    booking: await decorateBooking(tenantId, updated, now),
+    payment_receipt: paymentReceipt,
+    amount_paid: balance,
+  };
+}
+
+async function payBookingAdvance(tenantId, user, id, input = {}, now = new Date()) {
+  const booking = await requireOpen(tenantId, id);
+  if (!WAITING_STATUSES.has(booking.status)) throw bad('Only a pending or reserved booking can be paid');
+  const amount = asMoney(input.amount, 'Additional advance');
+  if (amount <= 0) throw bad('Enter an additional advance payment');
+
+  const agreedPrice = asMoney(booking.agreed_price || 0, 'Total agreed price');
+  const paidAmount = asMoney(booking.paid_amount ?? booking.advance_paid ?? 0, 'Paid amount');
+  const expectedPaidAmount = asMoney(input.expected_paid_amount, 'Expected paid amount');
+  if (expectedPaidAmount !== paidAmount) {
+    throw bad('This booking payment changed. Refresh the reservation and try again.', 409);
+  }
+  const paidCents = Math.round(paidAmount * 100);
+  const amountCents = Math.round(amount * 100);
+  const totalCents = Math.round(agreedPrice * 100);
+  if (paidCents + amountCents > totalCents) {
+    throw bad('The additional advance is more than the remaining balance');
+  }
+
+  const paymentMethod = String(input.payment_method || input.paymentMethod || 'cash').toLowerCase();
+  if (!['cash', 'card'].includes(paymentMethod)) throw bad('Choose cash or card for the payment');
+  const requestKey = String(input.idempotency_key || '').replace(/[^A-Za-z0-9_-]/g, '').slice(-48);
+  if (!requestKey) throw bad('A payment request key is required');
+
+  const keyId = String(id).replace(/[^A-Za-z0-9_-]/g, '').slice(-48);
+  const paymentReceipt = await recordBookingPayment(
+    tenantId,
+    user,
+    booking,
+    amount,
+    paymentMethod,
+    `booking-advance-edit-${keyId}-${requestKey}`,
+    'additional advance'
+  );
+  const nextPaidAmount = (paidCents + amountCents) / 100;
+  const nextAdvancePaid = (Math.round(Number(booking.advance_paid || 0) * 100) + amountCents) / 100;
+  const condition = 'attribute_exists(PK) AND (attribute_not_exists(paid_amount) OR paid_amount = :paid) AND (attribute_not_exists(advance_paid) OR advance_paid = :advance)';
+  let updated;
+  try {
+    updated = await bookingRepository.replaceSlots(
+      tenantId,
+      booking,
+      { paid_amount: nextPaidAmount, advance_paid: nextAdvancePaid },
+      booking.slot_sks || [],
+      condition,
+      { ':paid': paidAmount, ':advance': Number(booking.advance_paid || 0) }
+    );
+  } catch (error) {
+    if (error.name === 'TransactionCanceledException') {
+      throw bad('This booking payment changed. Refresh the reservation and try again.', 409);
+    }
+    throw error;
+  }
+  return {
+    booking: await decorateBooking(tenantId, updated, now),
+    payment_receipt: paymentReceipt,
+    amount_paid: amount,
+  };
 }
 
 async function requireOpen(tenantId, id) {
@@ -927,6 +1204,9 @@ module.exports = {
   listBookings,
   getBooking,
   createBooking,
+  updateBooking,
+  payBookingBalance,
+  payBookingAdvance,
   checkIn,
   releaseClosedSlots,
   extendBooking,

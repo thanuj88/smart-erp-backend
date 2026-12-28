@@ -145,9 +145,9 @@ function isEventVenue(type) {
   return key === 'play_area' || key === 'party_venue';
 }
 
-/** Booking shops do not take a down payment. Installment down payments stay on retail. */
+/** Birthday and event venues collect a booking advance; other booking venues do not. */
 function usesBookingAdvance() {
-  return false;
+  return true;
 }
 
 module.exports = {
