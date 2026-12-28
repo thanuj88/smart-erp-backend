@@ -8,7 +8,9 @@ const { FEATURE_CATALOG, sanitizeFeatures } = require('../config/features');
 
 const listTenants = async (req, res) => {
   try {
-    const tenants = await getPlatformRepository().listTenants();
+    const tenants = await getPlatformRepository().listTenants({
+      includeDeleted: req.query.includeDeleted === 'true',
+    });
     res.json(tenants);
   } catch (error) {
     console.error('List tenants error:', error);
