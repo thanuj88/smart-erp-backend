@@ -75,7 +75,7 @@ async function deleteRequest(id, token) {
   });
 }
 
-test('lets a platform admin delete a tenant and hides it while retaining its data', async (t) => {
+test('lets a platform admin delete and restore a tenant without losing its data or users', async (t) => {
   if (!ready) return t.skip('DynamoDB Local is not running');
   const tenantId = `${Date.now()}1`;
   await addTenant(tenantId);
@@ -91,12 +91,20 @@ test('lets a platform admin delete a tenant and hides it while retaining its dat
     isActive: true,
   });
 
-  const response = await deleteRequest(tenantId, tokenFor('SUPER_ADMIN'));
+  const adminToken = tokenFor('SUPER_ADMIN');
+  const response = await deleteRequest(tenantId, adminToken);
   assert.equal(response.status, 200);
   assert.equal((await response.json()).tenant.status, 'deleted');
   assert.equal((await authRepository.getTenantMeta(tenantId)).status, 'deleted');
   assert.ok(await authRepository.findUserByUsernameOrEmail(staffEmail, tenantId));
   assert.equal((await platformRepository.listTenants()).some((tenant) => tenant.id === tenantId), false);
+
+  const deletedListResponse = await fetch(`${baseUrl}/tenants?includeDeleted=true`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  assert.equal(deletedListResponse.status, 200);
+  const deletedTenants = await deletedListResponse.json();
+  assert.equal(deletedTenants.find((tenant) => tenant.id === tenantId)?.status, 'deleted');
 
   const loginResponse = await fetch(`${authBaseUrl}/login`, {
     method: 'POST',
@@ -104,7 +112,26 @@ test('lets a platform admin delete a tenant and hides it while retaining its dat
     body: JSON.stringify({ email: staffEmail, password: 'ValidPassword123', tenantId }),
   });
   assert.equal(loginResponse.status, 403);
-  assert.equal((await loginResponse.json()).error, 'This tenant has been deleted.');
+  assert.equal(
+    (await loginResponse.json()).error,
+    'This tenant has been deleted. A platform administrator can restore it.'
+  );
+
+  const restoreResponse = await fetch(`${baseUrl}/tenants/${tenantId}/status`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: 'active' }),
+  });
+  assert.equal(restoreResponse.status, 200);
+  assert.equal((await restoreResponse.json()).status, 'active');
+  assert.equal((await authRepository.getTenantMeta(tenantId)).status, 'active');
+
+  const restoredLoginResponse = await fetch(`${authBaseUrl}/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: staffEmail, password: 'ValidPassword123', tenantId }),
+  });
+  assert.equal(restoredLoginResponse.status, 200);
 });
 
 test('does not allow tenant staff to delete tenants', async (t) => {

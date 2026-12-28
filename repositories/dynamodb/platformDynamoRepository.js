@@ -168,7 +168,7 @@ class PlatformDynamoRepository {
     );
   }
 
-  async listTenants() {
+  async listTenants({ includeDeleted = false } = {}) {
     const refMap = await this._collectTenantRefs();
     const discoveredIds = await this._discoverTenantIdsFromSlugLookups();
     discoveredIds.forEach((tenantId) => {
@@ -223,7 +223,7 @@ class PlatformDynamoRepository {
       })
     );
     return tenants
-      .filter((t) => String(t.status || '').toLowerCase() !== 'deleted')
+      .filter((t) => includeDeleted || String(t.status || '').toLowerCase() !== 'deleted')
       .filter((t) => t.name || t.slug)
       .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
   }

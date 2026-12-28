@@ -93,7 +93,7 @@ async function assertAccountActive(user, tenantId) {
   if (user.role !== ROLES.SUPER_ADMIN) {
     const tenant = tenantId ? await getAuthRepository().getTenantMeta(tenantId) : null;
     if (tenant?.status === 'deleted') {
-      return 'This tenant has been deleted.';
+      return 'This tenant has been deleted. A platform administrator can restore it.';
     }
     const isActive =
       user.is_active === 1 || user.is_active === true || user.is_active === '1';
