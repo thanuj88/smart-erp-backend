@@ -23,6 +23,7 @@ router.get('/tenants', requirePermission(PERMISSIONS.TENANTS_VIEW, PERMISSIONS.P
 router.get('/tenants/:id', requirePermission(PERMISSIONS.TENANTS_VIEW, PERMISSIONS.PLATFORM_MANAGE), platformController.getTenant);
 router.post('/tenants', requirePermission(PERMISSIONS.TENANTS_MANAGE), platformController.createTenant);
 router.put('/tenants/:id/plan', requirePermission(PERMISSIONS.TENANTS_MANAGE), platformController.assignTenantPlan);
+router.delete('/tenants/:id', requirePermission(PERMISSIONS.TENANTS_MANAGE), platformController.deleteTenant);
 router.patch('/tenants/:id/status', requirePermission(PERMISSIONS.TENANTS_MANAGE), platformController.updateTenantStatus);
 router.patch('/tenants/:id/business-type', requirePermission(PERMISSIONS.TENANTS_MANAGE), platformController.updateBusinessType);
 
