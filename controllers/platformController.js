@@ -90,6 +90,17 @@ const updateTenantStatus = async (req, res) => {
   }
 };
 
+const deleteTenant = async (req, res) => {
+  try {
+    const tenant = await getPlatformRepository().deleteTenant(req.params.id);
+    res.json({ message: 'Tenant deleted', tenant });
+  } catch (error) {
+    const status = error.status || 500;
+    if (status >= 500) console.error('Delete tenant error:', error);
+    res.status(status).json({ error: status >= 500 ? 'Server error' : error.message });
+  }
+};
+
 const updateBusinessType = async (req, res) => {
   try {
     const tenant = await getPlatformRepository().updateBusinessType(req.params.id, {
@@ -253,6 +264,7 @@ module.exports = {
   createTenant,
   assignTenantPlan,
   updateTenantStatus,
+  deleteTenant,
   updateBusinessType,
   listPlans,
   createPlan,

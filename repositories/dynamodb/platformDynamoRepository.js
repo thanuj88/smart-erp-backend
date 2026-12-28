@@ -210,7 +210,7 @@ class PlatformDynamoRepository {
           id: tenantId,
           name: meta.Item?.name || ref.name,
           slug: meta.Item?.slug || ref.slug,
-          status: ref.status || meta.Item?.status || 'active',
+          status: meta.Item?.status || ref.status || 'active',
           plan_code: sub.Item?.plan_code,
           subscription_status: sub.Item?.status,
           subscription_ends_at: sub.Item?.ends_at,
@@ -223,6 +223,7 @@ class PlatformDynamoRepository {
       })
     );
     return tenants
+      .filter((t) => String(t.status || '').toLowerCase() !== 'deleted')
       .filter((t) => t.name || t.slug)
       .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
   }
@@ -430,6 +431,21 @@ class PlatformDynamoRepository {
     );
     await this._tenantRefPut(tenantId, tenant.name, tenant.slug, status, tenant.business_type, tenant.venue_type);
     return this.getTenant(tenantId);
+  }
+
+  async deleteTenant(tenantId) {
+    const id = String(tenantId ?? '');
+    if (!/^\d+$/.test(id)) {
+      throw Object.assign(new Error('Invalid tenant ID'), { status: 400 });
+    }
+    if (Number(id) === 0) {
+      throw Object.assign(new Error('The platform tenant cannot be deleted'), { status: 403 });
+    }
+
+    const tenant = await this.getTenant(id);
+    if (!tenant) throw Object.assign(new Error('Tenant not found'), { status: 404 });
+    if (String(tenant.status || '').toLowerCase() === 'deleted') return tenant;
+    return this.updateTenantStatus(id, 'deleted');
   }
 
   async countSales(tenantId) {
