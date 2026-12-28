@@ -261,6 +261,21 @@ test('a walk-in is refused when booked guests are due and have not checked in', 
   );
 });
 
+test('a missed booking from a previous day does not block a walk-in today', async () => {
+  await book('hall', 10);
+
+  const walk = await bookingService.createBooking(TENANT, {
+    resourceId: 'hall',
+    packageId: 'p1',
+    people: 1,
+    startsAt: '2026-12-15T10:00:00+05:30',
+    walk_in: true,
+  }, new Date('2026-12-15T04:30:00.000Z'));
+
+  assert.equal(walk.status, 'checked_in');
+  assert.equal(walk.service_date, '2026-12-15');
+});
+
 test('a full 16:00 booking blocks 16:30 and allows 17:00', async () => {
   await bookingService.createBooking(TENANT, {
     resourceId: 'hall',
