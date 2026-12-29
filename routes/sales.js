@@ -67,7 +67,7 @@ router.post(
     body('lines').isArray({ min: 1 }),
     body('reason').optional({ nullable: true }).isString().isLength({ max: 500 }),
     body('returnType').optional().isIn(['cash', 'defect', 'warranty']),
-    body('managerPin').optional({ nullable: true }).isString().isLength({ max: 8 }),
+    body('userPin').optional({ nullable: true }).isString().isLength({ max: 8 }),
     body('salesReceiptId').optional({ nullable: true }).isString().isLength({ max: 40 }),
     body('warrantyMonths')
       .optional({ nullable: true })

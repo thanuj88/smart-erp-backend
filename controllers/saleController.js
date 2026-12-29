@@ -306,7 +306,7 @@ const getRefundReport = async (req, res) => {
 
 const processReturn = async (req, res) => {
   try {
-    const { orderNumber, lines, reason, returnType, managerPin, salesReceiptId, warrantyMonths } = req.body;
+    const { orderNumber, lines, reason, returnType, userPin, salesReceiptId, warrantyMonths } = req.body;
     if (!orderNumber || !Array.isArray(lines) || !lines.length) {
       return res.status(400).json({ error: 'orderNumber and at least one return line are required' });
     }
@@ -318,7 +318,7 @@ const processReturn = async (req, res) => {
       lines,
       reason,
       returnType,
-      managerPin,
+      userPin,
       salesReceiptId,
       warrantyMonths,
     });

@@ -19,22 +19,13 @@ const {
 const comparePin = async (pin, hash) => pin === hash;
 const NOW = new Date('2026-06-15T12:00:00.000Z');
 
-const manager = {
-  id: 'mgr-1',
-  username: 'maya',
-  full_name: 'Maya Perera',
-  role: 'MANAGER',
+const cashier = {
+  id: 'teller-1',
+  username: 'ada',
+  full_name: 'Ada Perera',
+  role: 'TELLER',
   is_active: 1,
-  pin_hash: '654321',
-};
-
-const otherManager = {
-  id: 'mgr-2',
-  username: 'nimal',
-  full_name: 'Nimal Silva',
-  role: 'TENANT_ADMIN',
-  is_active: 1,
-  pin_hash: '654321',
+  pin_hash: '123456',
 };
 
 function order(saleDate, total = 80) {
@@ -64,9 +55,8 @@ function request(overrides = {}) {
     currencyCode: 'EUR',
     refundWindowDays: 30,
     cashRefundApprovalThreshold: 0,
-    managerPin: '654321',
-    users: [manager],
-    sellerId: 'teller-1',
+    userPin: '123456',
+    user: cashier,
     comparePin,
     now: NOW,
     ...overrides,
@@ -97,27 +87,26 @@ describe('refund settings', () => {
 });
 
 describe('return decision', () => {
-  it('books a small cash refund inside the window when a manager approves it', async () => {
+  it('books a small cash refund inside the window when the cashier confirms their PIN', async () => {
     const decision = await decideReturn(request({
       order: order('2026-06-01T12:00:00.000Z', 20),
     }));
-    assert.equal(decision.needsManager, true);
+    assert.equal(decision.needsPin, true);
     assert.equal(decision.needsWarranty, false);
-    assert.equal(decision.approverId, 'mgr-1');
-    assert.equal(decision.approverName, 'Maya Perera');
+    assert.equal(decision.approverId, 'teller-1');
+    assert.equal(decision.approverName, 'Ada Perera');
     assert.equal(decision.reason, 'Customer changed their mind');
     assert.equal(decision.warrantyMonths, null);
     assert.equal(decision.salesReceiptId, null);
   });
 
-  it('skips the manager PIN when the cash refund is within a raised threshold', async () => {
+  it('skips the PIN when the cash refund is within a raised threshold', async () => {
     const decision = await decideReturn(request({
       order: order('2026-06-01T12:00:00.000Z', 20),
       cashRefundApprovalThreshold: 25,
-      managerPin: '',
-      users: [],
+      userPin: '',
     }));
-    assert.equal(decision.needsManager, false);
+    assert.equal(decision.needsPin, false);
     assert.equal(decision.approverId, null);
   });
 
@@ -147,28 +136,32 @@ describe('return decision', () => {
     );
   });
 
-  it('rejects the teller approving their own cash refund', async () => {
-    await assert.rejects(
-      () => decideReturn(request({
-        order: order('2026-06-01T12:00:00.000Z', 20),
-        sellerId: 'mgr-1',
-      })),
-      (error) => error.message === PIN_REJECTED,
-    );
+  it('allows the signed-in cashier to confirm their own cash refund', async () => {
+    const decision = await decideReturn(request({
+      order: order('2026-06-01T12:00:00.000Z', 20),
+    }));
+    assert.equal(decision.approverId, 'teller-1');
   });
 
-  it('rejects a missing or shared manager PIN', async () => {
+  it('rejects a missing or incorrect cashier PIN', async () => {
     await assert.rejects(
       () => decideReturn(request({
         order: order('2026-06-01T12:00:00.000Z', 20),
-        managerPin: '12',
+        userPin: '12',
       })),
       (error) => error.message === PIN_REQUIRED,
     );
     await assert.rejects(
       () => decideReturn(request({
         order: order('2026-06-01T12:00:00.000Z', 20),
-        users: [manager, otherManager],
+        userPin: '654321',
+      })),
+      (error) => error.message === PIN_REJECTED,
+    );
+    await assert.rejects(
+      () => decideReturn(request({
+        order: order('2026-06-01T12:00:00.000Z', 20),
+        user: null,
       })),
       (error) => error.message === PIN_REJECTED,
     );
@@ -183,7 +176,7 @@ describe('return decision', () => {
     assert.equal(allowed.needsWarranty, true);
     assert.equal(allowed.warrantyMonths, 12);
     assert.equal(allowed.salesReceiptId, 'ORD000101');
-    assert.equal(allowed.approverId, 'mgr-1');
+    assert.equal(allowed.approverId, 'teller-1');
 
     const longer = await decideReturn(request({
       order: order('2025-01-15T12:00:00.000Z', 80),
@@ -225,13 +218,13 @@ describe('return decision', () => {
     assert.equal(decision.salesReceiptId, 'ORD000101');
   });
 
-  it('requires a manager for a high-value defect return', async () => {
+  it('requires the cashier PIN for a high-value defect return', async () => {
     await assert.rejects(
       () => decideReturn(request({
         returnType: 'defect',
         warrantyMonths: 12,
         salesReceiptId: 'ORD000101',
-        managerPin: '',
+        userPin: '',
       })),
       (error) => error.message === PIN_REQUIRED,
     );
@@ -241,10 +234,9 @@ describe('return decision', () => {
     const decision = await decideReturn(request({
       order: order('2026-06-10T12:00:00.000Z', 15),
       returnType: 'defect',
-      managerPin: '',
-      users: [],
+      userPin: '',
     }));
-    assert.equal(decision.needsManager, false);
+    assert.equal(decision.needsPin, false);
     assert.equal(decision.returnType, 'defect');
   });
 
