@@ -1,7 +1,8 @@
-const { getCustomerRepository, getOrderRepository } = require('../repositories/factory');
+const { getCustomerRepository, getOrderRepository, getBookingRepository } = require('../repositories/factory');
 const installmentPlanService = require('./installmentPlanService');
 const installmentPaymentService = require('./installmentPaymentService');
 const tenantSettingsService = require('./tenantSettingsService');
+const { withCustomerBirthdays } = require('../utils/customerBirthdays');
 const {
   memberPhoneKey,
   isValidPhoneForCountry,
@@ -63,19 +64,26 @@ class CustomerService {
   }
 
   async getAll(tenantId) {
-    const [customers, plans] = await Promise.all([
+    const countryCode = await this.countryCode(tenantId);
+    const [customers, plans, bookings] = await Promise.all([
       this.repo.getAll(tenantId),
       installmentPlanService.getAll(tenantId),
+      getBookingRepository().list(tenantId),
     ]);
-    return customers.map((customer) => withOpenPlanCount(customer, plans));
+    return withCustomerBirthdays(customers, bookings, countryCode)
+      .map((customer) => withOpenPlanCount(customer, plans));
   }
 
   async getById(tenantId, id) {
     const customer = await this.repo.getById(tenantId, id);
     if (!customer) return null;
-    const plans = await installmentPlanService.getByCustomerId(tenantId, id);
+    const [plans, bookings] = await Promise.all([
+      installmentPlanService.getByCustomerId(tenantId, id),
+      getBookingRepository().list(tenantId),
+    ]);
+    const [customerWithBirthdays] = withCustomerBirthdays([customer], bookings, await this.countryCode(tenantId));
     return {
-      ...customer,
+      ...customerWithBirthdays,
       open_plans_count: plans.filter((plan) => OPEN_STATUSES.has(plan.status)).length,
       plans: plans.map(summarizePlan),
     };
@@ -83,11 +91,13 @@ class CustomerService {
 
   async search(tenantId, term) {
     const countryCode = await this.countryCode(tenantId);
-    const [customers, plans] = await Promise.all([
+    const [customers, plans, bookings] = await Promise.all([
       this.repo.search(tenantId, term, countryCode),
       installmentPlanService.getAll(tenantId),
+      getBookingRepository().list(tenantId),
     ]);
-    return customers.map((customer) => withOpenPlanCount(customer, plans));
+    return withCustomerBirthdays(customers, bookings, countryCode)
+      .map((customer) => withOpenPlanCount(customer, plans));
   }
 
   async lookupByPhone(tenantId, phone) {
