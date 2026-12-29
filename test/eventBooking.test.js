@@ -119,6 +119,24 @@ test('creating a booking advance records a sale with a booking receipt', async (
   assert.equal(booking.payment_receipt.sales[0].item_name, 'Basic advance');
 });
 
+test('booking details include each unique receipt number from linked sales', async () => {
+  const booking = await bookingService.createBooking(TENANT, eventInput({ advance_paid: 0 }), NOW);
+  mock.method(bookingRepository, 'getById', async () => ({
+    ...booking,
+    order_number: 'S-CHECKOUT-1',
+    checked_out_at: '2026-12-23T13:00:00.000Z',
+  }));
+  mock.method(getOrderRepository(), 'queryByTenant', async (_tenantId, options) => [
+    { booking_id: booking.id, order_number: 'S-ADVANCE-1', sale_date: '2026-12-20T08:00:00.000Z' },
+    { booking_id: booking.id, order_number: 'S-ADVANCE-1', sale_date: '2026-12-20T08:00:00.000Z' },
+    { booking_id: booking.id, order_number: 'S-BALANCE-1', sale_date: '2026-12-21T08:00:00.000Z' },
+    { booking_id: 'another-booking', order_number: 'S-OTHER-1', sale_date: '2026-12-19T08:00:00.000Z' },
+  ].filter(options.filter));
+
+  const detail = await bookingService.getBooking(TENANT, booking.id, NOW);
+  assert.deepEqual(detail.receipt_numbers, ['S-ADVANCE-1', 'S-BALANCE-1', 'S-CHECKOUT-1']);
+});
+
 test('paying a booking balance records the collected amount and updates its paid total', async () => {
   let current = await bookingService.createBooking(TENANT, eventInput(), NOW);
   let paymentPayload;

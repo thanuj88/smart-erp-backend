@@ -454,13 +454,47 @@ async function listBookings(tenantId, date, now = new Date(), range = {}) {
   return synced.map((booking) => decorate(booking, now, promotions));
 }
 
+async function getBookingReceiptNumbers(tenantId, booking) {
+  const sales = await getOrderRepository().queryByTenant(tenantId, {
+    filter: (sale) => String(sale.booking_id || '') === String(booking.id),
+  });
+  const receipts = new Map();
+  for (const sale of sales) {
+    const orderNumber = String(sale.order_number || '').trim();
+    if (!orderNumber) continue;
+    const saleDate = String(sale.sale_date || '');
+    const existingDate = receipts.get(orderNumber);
+    if (existingDate === undefined || (saleDate && (!existingDate || saleDate < existingDate))) {
+      receipts.set(orderNumber, saleDate);
+    }
+  }
+  const finalOrderNumber = String(booking.order_number || '').trim();
+  if (finalOrderNumber && !receipts.has(finalOrderNumber)) {
+    receipts.set(finalOrderNumber, String(booking.checked_out_at || ''));
+  }
+  return [...receipts.entries()]
+    .sort(([leftNumber, leftDate], [rightNumber, rightDate]) => {
+      if (leftDate !== rightDate) {
+        if (!leftDate) return 1;
+        if (!rightDate) return -1;
+        return leftDate.localeCompare(rightDate);
+      }
+      return leftNumber.localeCompare(rightNumber);
+    })
+    .map(([orderNumber]) => orderNumber);
+}
+
 async function getBooking(tenantId, id, now = new Date()) {
   const booking = await bookingRepository.getById(tenantId, id);
   if (!booking) return null;
   const synced = booking.status === 'checked_in'
     ? await syncAutoExtensions(tenantId, booking, now.toISOString())
     : booking;
-  return decorateBooking(tenantId, synced, now);
+  const decorated = await decorateBooking(tenantId, synced, now);
+  return {
+    ...decorated,
+    receipt_numbers: await getBookingReceiptNumbers(tenantId, synced),
+  };
 }
 
 async function assignCheckinCode(tenantId, bookingId, now = new Date()) {
