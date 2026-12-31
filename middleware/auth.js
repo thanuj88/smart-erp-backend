@@ -1,6 +1,6 @@
 const tokenService = require('../services/tokenService');
 const permissionService = require('../services/permissionService');
-const { normalizeRole, userHasAnyPermission, PERMISSIONS } = require('../config/permissions');
+const { ROLES, normalizeRole, userHasAnyPermission, PERMISSIONS } = require('../config/permissions');
 
 const authenticate = async (req, res, next) => {
   const token = req.headers.authorization?.split(' ')[1];
@@ -132,9 +132,17 @@ const requireTenantAdmin = (req, res, next) => {
   next();
 };
 
+const requireTenantAdminRole = (req, res, next) => {
+  if (normalizeRole(req.user?.role) !== ROLES.TENANT_ADMIN) {
+    return res.status(403).json({ error: 'Access denied. Tenant admin role required.' });
+  }
+  next();
+};
+
 module.exports = {
   authenticate,
   requireAdmin,
+  requireTenantAdminRole,
   requireInventoryManage,
   requireTeller,
   requireCheckIn,

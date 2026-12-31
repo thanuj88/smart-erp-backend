@@ -1,14 +1,13 @@
 /**
  * Refund controls.
  * Every return needs a reason.
- * Cash refunds above the shop threshold need a manager PIN. The default threshold is 0,
- * so any cash refund needs a manager who is not the teller taking the return.
- * A return above €50 also needs a manager, the sales receipt ID, and a 12 or 24 month
+ * Cash refunds above the shop threshold need the teller's PIN. The default threshold is 0,
+ * so every cash refund needs the teller's PIN.
+ * A return above €50 also needs the teller's PIN, the sales receipt ID, and a 12 or 24 month
  * warranty that still covers the sale date. That check uses fixed rates
  * (1 EUR = 1.08 USD = 330 LKR) only to decide whether the €50 rule applies.
  * Smaller returns must fall inside the shop's refund window instead.
  */
-const { normalizeRole } = require('../config/permissions');
 const { normalizeOrderNumber } = require('./orderId');
 const { roundMoney } = require('./salePricing');
 
@@ -34,10 +33,8 @@ const WINDOW_OFF = 'Refunds at or below €50 are turned off for this shop';
 const WARRANTY_REQUIRED = 'Choose a 12 or 24 month warranty for a return above €50';
 const RECEIPT_REQUIRED = 'Enter the sales receipt ID for a return above €50';
 const RECEIPT_MISMATCH = 'Sales receipt ID does not match this order';
-const PIN_REQUIRED = 'A manager PIN is required for this refund';
-const PIN_REJECTED = 'Manager PIN was not accepted';
-
-const APPROVER_ROLES = new Set(['TENANT_ADMIN', 'MANAGER']);
+const PIN_REQUIRED = 'Your PIN is required for this return';
+const PIN_REJECTED = 'Your PIN was not accepted';
 
 function eurCents(amount, currencyCode) {
   const code = String(currencyCode || 'USD').toUpperCase();
@@ -146,24 +143,11 @@ function isActiveUser(user, now) {
   return true;
 }
 
-function canApproveRefund(user, { sellerId, now }) {
-  if (!isActiveUser(user, now)) return false;
-  if (sellerId != null && String(user.id) === String(sellerId)) return false;
-  return APPROVER_ROLES.has(normalizeRole(user.role));
-}
-
-async function matchRefundApprover({ pin, users, sellerId, comparePin, now }) {
+async function matchesUserPin({ pin, user, comparePin, now }) {
   const value = String(pin ?? '');
-  if (!/^\d{6,8}$/.test(value)) return { format: false, approver: null };
-  const hits = [];
-  for (const user of users || []) {
-    if (!canApproveRefund(user, { sellerId, now })) continue;
-    const hash = user.pin_hash || user.pinHash;
-    if (!hash) continue;
-    if (await comparePin(value, hash)) hits.push(user);
-  }
-  if (hits.length !== 1) return { format: true, approver: null };
-  return { format: true, approver: hits[0] };
+  if (!/^\d{6,8}$/.test(value) || !isActiveUser(user, now)) return false;
+  const hash = user.pin_hash || user.pinHash;
+  return Boolean(hash && await comparePin(value, hash));
 }
 
 function fail(message) {
@@ -171,7 +155,7 @@ function fail(message) {
 }
 
 /**
- * Checks the reason, the refund window or the warranty, and whether a manager is required.
+ * Checks the reason, the refund window or the warranty, and whether a PIN is required.
  * Throws status 400. Does not look at the PIN.
  */
 function previewReturn({
@@ -215,9 +199,9 @@ function previewReturn({
     fail(windowMessage(windowDays));
   }
 
-  const needsManager = needsWarranty || (type === 'cash' && quoted.refundValue > cashThreshold);
+  const needsPin = needsWarranty || (type === 'cash' && quoted.refundValue > cashThreshold);
   return {
-    needsManager,
+    needsPin,
     needsWarranty,
     refundValue: quoted.refundValue,
     reason: cleaned.text,
@@ -227,25 +211,23 @@ function previewReturn({
   };
 }
 
-/** Adds the approver. The PIN is checked here and is not part of the result. */
-async function approvePreview(draft, { managerPin, users, sellerId, comparePin, now = new Date() }) {
-  if (!draft.needsManager) {
+/** Confirms the active user's PIN. The PIN itself is not part of the result. */
+async function approvePreview(draft, { userPin, user, comparePin, now = new Date() }) {
+  if (!draft.needsPin) {
     return { ...draft, approverId: null, approverName: null };
   }
-  const matched = await matchRefundApprover({
-    pin: managerPin,
-    users,
-    sellerId,
+  if (!/^\d{6,8}$/.test(String(userPin ?? '').trim())) fail(PIN_REQUIRED);
+  const matches = await matchesUserPin({
+    pin: String(userPin).trim(),
+    user,
     comparePin,
     now: now.getTime(),
   });
-  if (!matched.format) fail(PIN_REQUIRED);
-  if (!matched.approver) fail(PIN_REJECTED);
-  const approver = matched.approver;
+  if (!matches) fail(PIN_REJECTED);
   return {
     ...draft,
-    approverId: String(approver.id),
-    approverName: approver.full_name || approver.fullName || approver.username || null,
+    approverId: String(user.id),
+    approverName: user.full_name || user.fullName || user.username || null,
   };
 }
 

@@ -12,14 +12,14 @@ async function comparePin(pin, pinHash) {
  * Loaded lazily. Requiring the auth repository from a module the order
  * repository imports would cycle through the repository factory at startup.
  */
-async function listTenantUsers(tenantId) {
+async function getUserWithCredentials(tenantId, userId) {
   const { getAuthRepository } = require('../repositories/factory');
-  return getAuthRepository().users.queryByTenant(tenantId);
+  return getAuthRepository().findUserWithPassword(userId, tenantId);
 }
 
 /**
  * Server authority for a return. Throws status 400 or 404.
- * The manager PIN is checked here and is never written onto the return.
+ * The current user's PIN is checked here and is never written onto the return.
  */
 async function authorizeReturn({
   tenantId,
@@ -28,7 +28,7 @@ async function authorizeReturn({
   lines,
   reason,
   returnType,
-  managerPin,
+  userPin,
   salesReceiptId,
   warrantyMonths,
 }) {
@@ -49,16 +49,15 @@ async function authorizeReturn({
     refundWindowDays: settings.refundWindowDays,
     cashRefundApprovalThreshold: settings.cashRefundApprovalThreshold,
   });
-  if (draft.needsManager) {
+  if (draft.needsPin) {
     const planAccessService = require('./planAccessService');
     const { FEATURES } = require('../config/features');
     await planAccessService.assertTenantHasFeature(tenantId, FEATURES.APPROVALS);
   }
-  const users = draft.needsManager ? await listTenantUsers(tenantId) : [];
+  const pinUser = draft.needsPin ? await getUserWithCredentials(tenantId, user?.id) : null;
   return approvePreview(draft, {
-    managerPin,
-    users,
-    sellerId: user?.id,
+    userPin,
+    user: pinUser,
     comparePin,
   });
 }
