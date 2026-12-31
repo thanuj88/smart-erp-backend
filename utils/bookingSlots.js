@@ -6,6 +6,8 @@
 
 const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
+// Keep transaction size independent of customer-configured package extensions.
+const BOOKING_SLOT_MINUTES = 5;
 
 function badRequest(message) {
   return Object.assign(new Error(message), { status: 400 });
@@ -141,16 +143,9 @@ function assertWithinHours(openingHours, startsAt) {
   }
 }
 
-function gridMinutes(packages) {
-  const values = (packages || [])
-    .map((pkg) => Math.floor(Number(pkg.extension_minutes)))
-    .filter((minutes) => minutes > 0);
-  if (!values.length) return 30;
-  return Math.min(...values);
-}
-
 module.exports = {
   WEEKDAYS,
+  BOOKING_SLOT_MINUTES,
   badRequest,
   parseWall,
   addMinutes,
@@ -160,6 +155,5 @@ module.exports = {
   defaultOpeningHours,
   normalizeOpeningHours,
   assertWithinHours,
-  gridMinutes,
   wallFromInstant,
 };

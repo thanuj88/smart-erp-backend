@@ -94,6 +94,13 @@ const hall = {
 const room = { ...hall, id: 'room', name: 'Party room', booking_mode: 'exclusive' };
 const pkg = { id: 'p1', name: '1 hour play', base_minutes: 60, extension_minutes: 30, included_people: 1 };
 const privateHire = { ...pkg, id: 'private', name: 'Private hire', book_whole: true };
+const threeHourMinuteExtension = {
+  ...pkg,
+  id: 'three-hour-minute-extension',
+  name: 'Three hour package with one-minute extension',
+  base_minutes: 180,
+  extension_minutes: 1,
+};
 const START = '2026-12-14T10:00:00+05:30';
 const NOW = new Date('2026-12-14T03:00:00.000Z');
 
@@ -115,7 +122,7 @@ beforeEach(() => {
   table = new Map();
   bookingRepository.client.send = fakeSend;
   mock.method(resourceRepository, 'getAll', async () => [hall, room]);
-  mock.method(packageRepository, 'getAll', async () => [pkg, privateHire]);
+  mock.method(packageRepository, 'getAll', async () => [pkg, privateHire, threeHourMinuteExtension]);
   mock.method(promotionService, 'getActive', async () => []);
   mock.method(bookingRepository, 'claimCheckinCode', async () => true);
 });
@@ -138,6 +145,19 @@ test('a shared resource takes groups until it is full, then refuses with the pla
     assert.match(error.message, /That time is full/);
     return true;
   });
+});
+
+test('a 180-minute booking stays within the transaction limit when another package extends by one minute', async () => {
+  const booking = await bookingService.createBooking(TENANT, {
+    resourceId: 'hall',
+    packageId: threeHourMinuteExtension.id,
+    people: 10,
+    startsAt: START,
+  }, NOW);
+
+  assert.equal(booking.slot_minutes, 5);
+  assert.equal(booking.slot_sks.length, 36);
+  await assert.rejects(book('hall', 1), (error) => error.status === 409);
 });
 
 test('a group bigger than the places left is refused, a group that fits is not', async () => {

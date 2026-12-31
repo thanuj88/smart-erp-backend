@@ -13,7 +13,7 @@ const {
   addMinutes,
   parseWall,
   slotKeys,
-  gridMinutes,
+  BOOKING_SLOT_MINUTES,
   assertWithinHours,
   timestampAtOffset,
   wallFromInstant,
@@ -171,7 +171,7 @@ async function loadSetup(tenantId) {
     resourceRepository.getAll(tenantId),
     packageRepository.getAll(tenantId),
   ]);
-  return { resources, packages, slotMinutes: gridMinutes(packages) };
+  return { resources, packages, slotMinutes: BOOKING_SLOT_MINUTES };
 }
 
 function activeResource(resources, id, { allowInactive = false } = {}) {
