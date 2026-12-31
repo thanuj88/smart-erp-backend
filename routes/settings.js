@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const settingsController = require('../controllers/settingsController');
-const { authenticate } = require('../middleware/auth');
+const { authenticate, requireTenantAdminRole } = require('../middleware/auth');
 const requirePermission = require('../middleware/requirePermission');
 const { PERMISSIONS } = require('../config/permissions');
 
@@ -19,6 +19,13 @@ router.put(
   authenticate,
   requirePermission(PERMISSIONS.SETTINGS_MANAGE),
   settingsController.updateModules
+);
+
+router.post(
+  '/reset-business-data',
+  authenticate,
+  requireTenantAdminRole,
+  settingsController.resetBusinessData
 );
 
 module.exports = router;

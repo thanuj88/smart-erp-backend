@@ -1,5 +1,8 @@
 const tenantSettingsService = require('../services/tenantSettingsService');
-const { getPlatformRepository } = require('../repositories/factory');
+const {
+  getPlatformRepository,
+  getTenantDataResetRepository,
+} = require('../repositories/factory');
 const { ROLES } = require('../config/permissions');
 
 function tenantIdFromUser(user) {
@@ -77,4 +80,23 @@ const updateModules = async (req, res) => {
   }
 };
 
-module.exports = { getSettings, updateSettings, updateModules };
+const resetBusinessData = async (req, res) => {
+  const tenantId = tenantIdFromUser(req.user);
+  if (!tenantId || /^0+$/.test(tenantId)) {
+    return res.status(400).json({ error: 'No store associated with this account' });
+  }
+  if (req.body?.confirmation !== 'RESET') {
+    return res.status(400).json({ error: 'Type RESET to confirm this action' });
+  }
+
+  try {
+    const deletedCount = await getTenantDataResetRepository().deleteBusinessData(tenantId);
+    res.json({ message: 'Business data reset complete', deletedCount });
+  } catch (error) {
+    const status = error.status || 500;
+    if (status >= 500) console.error('Reset business data error:', error);
+    res.status(status).json({ error: status >= 500 ? 'Server error' : error.message });
+  }
+};
+
+module.exports = { getSettings, updateSettings, updateModules, resetBusinessData };
